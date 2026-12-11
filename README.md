@@ -18,7 +18,7 @@ Fedora: `sudo dnf install gcc-c++ cmake ninja-build qt6-qtbase-devel`. For the o
 
 ### Windows
 
-See `docs/WINDOWS.md` (Visual Studio 2019/2022 or MinGW, plus Qt 6 from the Qt online installer or MSYS2). **This path has not been tested yet**: nothing in this archive has been compiled on Windows.
+See `docs/WINDOWS.md` (Visual Studio 2019/2022 or MinGW, plus Qt 6 from the Qt online installer or MSYS2). Built and tested with Visual Studio 2022 Build Tools and Qt 6.8.3. `scripts\make_installer.ps1` makes a Windows installer (`dist\EverCad-<version>-setup.exe`); see "Windows installer" in that file.
 
 ### Options
 
@@ -167,7 +167,7 @@ Checked on 18 real files (SketchUp 8, 2017, 2020, 2024): the same counts of mate
 1. Half-edge mesh in `core/` (faces with holes, faster face detection and splitting; Push/Pull already rebuilds planes from their lines).
 2. Unsaved-changes prompt on New/Open (Quit and the window close button already ask).
 3. Keyboard navigation inside the ImGui menus; icons for the toolbar.
-4. Windows installer / packaging. SketchUp textures (the readers find them but only the average color is used).
+4. SketchUp textures (the readers find them but only the average color is used).
 - Line tool: while a direction is locked, hover another object's point to end the line level with it.
 - The 3D view is anti-aliased through its own multisampled buffer, independent of the window's settings.
 

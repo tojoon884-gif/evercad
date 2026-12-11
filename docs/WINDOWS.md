@@ -42,6 +42,28 @@ cmake --build build
 ./build/evercad.exe
 ```
 
+## Windows installer
+
+`scripts\make_installer.ps1` makes `dist\EverCad-<version>-setup.exe` (version from `project(EverCad VERSION ...)` in
+`CMakeLists.txt`). It needs the Qt build folder above (default `build-qtwin`; pass `-BuildDir` for another),
+Visual Studio 2022 or its Build Tools, and [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make_installer.ps1
+```
+
+It builds `evercad.exe` and the part library in Release mode, gathers them in `<build>\installer-stage` with the
+Qt DLLs and plugins (`windeployqt`), the Visual C++ runtime DLLs and the license texts (`installer\licenses`), and
+compiles `installer\evercad.iss`. The installer:
+
+- installs for the current user without an administrator prompt (its first page offers "all users" too);
+- adds a Start menu shortcut, optionally a desktop shortcut, and optionally opens `.evc` files with EverCad
+  (`.skp` and `.obj` are only added to "Open with", so SketchUp keeps its files);
+- installs over an older version (same `AppId`; keep it unchanged), and uninstalls from Settings > Apps.
+
+The program icon is `resources\evercad.ico`, drawn by `scripts\make_icon.py` (run it again after changing the
+drawing); CMake builds it into both programs with the version details (`resources\evercad.rc.in`).
+
 ## What is different from Linux
 
 - `evercad.exe` is a Windows-subsystem program (no console window). To see error messages, run the Linux-style debug route: temporarily remove `WIN32_EXECUTABLE` in `CMakeLists.txt`.
