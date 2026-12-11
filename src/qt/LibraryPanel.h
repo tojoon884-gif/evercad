@@ -1,0 +1,44 @@
+#pragma once
+
+#include <QWidget>
+#include <QImage>
+
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+class Document;
+class QComboBox;
+class QLineEdit;
+class QListWidget;
+
+// The part library: .evc files in folders, one folder per category. Two places are read and merged by category:
+// the library that comes with the program (built by cli/make_library.cpp: kitchen cabinets, countertops,
+// appliances) and the user's own (<settings folder>/library), where "Add selection" saves.
+// Clicking a part emits partChosen; the window then starts the Place tool with it.
+class LibraryPanel : public QWidget {
+    Q_OBJECT
+public:
+    // `thumbnail` renders a part to a picture (needs the window's OpenGL context; called lazily).
+    LibraryPanel(std::function<QImage(const Document&)> thumbnail, QWidget* parent = nullptr);
+
+    static std::vector<std::string> builtinRoots();  // the program's library folders that exist
+    static std::string userRoot();                    // the user's library folder (may not exist yet)
+    void refresh();                                   // re-read the folders
+    std::vector<std::string> categories() const;
+
+signals:
+    void partChosen(const QString& path);
+    void addSelectionRequested();
+
+private:
+    void showCategory();
+
+    std::function<QImage(const Document&)> m_thumbnail;
+    QComboBox* m_category = nullptr;
+    QLineEdit* m_filter = nullptr;
+    QListWidget* m_list = nullptr;
+    std::map<std::string, std::vector<std::string>> m_parts;  // category -> .evc paths (UTF-8), sorted by name
+    std::map<std::string, QImage> m_thumbs;                   // path -> picture
+};

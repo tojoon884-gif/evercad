@@ -1,0 +1,16 @@
+# Build output
+/build/
+/build-*/
+/out/
+CMakeUserPresets.json
+.vs/
+*.user
+
+# Sample models and pictures of them (kept locally, not published)
+/sketchup_files/
+/docs/3d-model-evercad.jpg
+/docs/3d-model-sketchup.png
+
+# Personal working notes
+/HANDOFF.md
+/conversation_evercad.txt
