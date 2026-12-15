@@ -10,9 +10,9 @@ bool hasMarker(SnapKind k) { return isFeature(k) || k == SnapKind::OnEdge || k =
 }  // namespace
 
 Str TapeMeasureTool::hint() const {
-    return m_guideMode ? "Tape Measure (+ guide): click a start point, then where the guide point goes, or type a distance + Enter. Tap Shift to freeze/release the direction. "
-                         "Ctrl: measure only. Esc clears."
-                       : "Tape Measure (measure only): click two points to measure. Tap Shift to freeze/release the direction. Ctrl: make guide points again. Esc clears.";
+    return m_guideMode ? "Tape Measure (+ guide): click a start point, then where the guide point goes, or type a distance + Enter. Then type the real length + Enter to resize. "
+                         "Tap Shift to freeze/release the direction. Ctrl: measure only. Esc clears."
+                       : "Tape Measure (measure only): click two points to measure, then type the real length + Enter to resize. Tap Shift to freeze/release the direction. Ctrl: make guide points again. Esc clears.";
 }
 
 // Snap feature if one is near the cursor (any height), else the point sliding along the nearest guide or edge,
@@ -92,9 +92,13 @@ void TapeMeasureTool::finish(const Vec3& end, SnapKind kind) {
     m_kindB = kind;
     m_stage = Stage::Done;
     m_placed = m_guideMode;
-    setValueBox("");
+    m_guidesBefore = m_ctx.doc.guides().size();
+    m_pointsBefore = m_ctx.doc.guidePoints().size();
+    const bool canResize = (end - m_a).length() > 1e-6f;
+    setValueBox(canResize ? "Length" : "");  // typing the real length now resizes
+    const Str resizeHint = canResize ? Str("   Type the real length + Enter to resize.") : Str();
     if (!m_guideMode) {
-        m_ctx.status(describe());
+        m_ctx.status(describe() + resizeHint);
         return;
     }
     const float len = (end - m_a).length();
@@ -110,7 +114,66 @@ void TapeMeasureTool::finish(const Vec3& end, SnapKind kind) {
                              : Str("Guide point placed %1 from the start%2.   %3")
                                    .arg(lengthText(len))
                                    .arg(lone ? " (no guide line: both points are on one edge)" : "")
-                                   .arg(describe()));
+                                   .arg(describe()) +
+                             resizeHint);
+}
+
+bool TapeMeasureTool::resize(float wanted) {
+    Document& doc = m_ctx.doc;
+    const Vec3 d = m_b - m_a;
+    const float measured = d.length();
+    if (measured < 1e-6f) {
+        m_ctx.status("Nothing was measured: click two different points first.");
+        return false;
+    }
+    if (!(wanted > 1e-6f)) {
+        m_ctx.status("The new length must be more than 0.");
+        return false;
+    }
+    const float k = wanted / measured;
+    enum class Scope { Group, Selection, Model };
+    const Scope scope = doc.context() >= 0 ? Scope::Group : doc.hasSelection() ? Scope::Selection : Scope::Model;
+    const Str what = scope == Scope::Group       ? Str("Resize the group being edited?")
+                     : scope == Scope::Selection ? Str("Resize the selected objects?")
+                                                 : Str("Resize the model?");
+    const Str question = Str("%1\n\nThe measured length %2 becomes %3 (scale %4).")
+                             .arg(what)
+                             .arg(lengthText(measured))
+                             .arg(lengthText(wanted))
+                             .arg(Str::number(double(k), 'g', 5));
+    if (!ask(question)) {
+        m_ctx.status("Not resized.");
+        return true;
+    }
+    m_ctx.history.record(doc);
+    if (m_placed) {  // the guide this measurement left is not wanted once the model is resized
+        if (doc.guides().size() == m_guidesBefore + 1) doc.eraseGuide(int(m_guidesBefore));
+        if (doc.guidePoints().size() == m_pointsBefore + 1) doc.eraseGuidePoint(int(m_pointsBefore));
+        m_placed = false;
+    }
+    const Vec3 pivot = m_a;
+    auto map = [&](const Vec3& p) { return pivot + (p - pivot) * k; };
+    switch (scope) {
+    case Scope::Group:
+        doc.selectAll();  // everything in the open group
+        doc.transformSelected(map, false);
+        doc.clearSelection();
+        break;
+    case Scope::Selection:
+        doc.transformSelected(map, false);
+        break;
+    case Scope::Model:
+        doc.scaleModel(pivot, k);
+        break;
+    }
+    m_b = m_a + d * k;
+    m_kindB = SnapKind::None;
+    setValueBox("Length");  // another try (a second length to check) works the same way
+    m_ctx.status(Str("Resized %1 by %2: the measured length is now %3.")
+                     .arg(scope == Scope::Group ? "the group" : scope == Scope::Selection ? "the selection" : "the model")
+                     .arg(Str::number(double(k), 'g', 5))
+                     .arg(lengthText(wanted)));
+    return true;
 }
 
 void TapeMeasureTool::mousePress(const PointerEvent& ev) {
@@ -134,6 +197,7 @@ void TapeMeasureTool::mousePress(const PointerEvent& ev) {
         setValueBox("Distance");
         m_ctx.status("Tape Measure: click where the guide point goes, or type a distance and press Enter (0 marks the start).");
     } else {
+        setValueBox("");  // the Length box of the measurement before
         m_ctx.status("Tape Measure: click the second point.");
     }
 }
@@ -197,6 +261,13 @@ void TapeMeasureTool::valueEdited(const Str& text) {
 
 bool TapeMeasureTool::valueEntered(const Str& text) {
     float v = 0.f;
+    if (m_stage == Stage::Done) {
+        if (!parseTypedLength(text, v)) {
+            m_ctx.status("Type the real length of what you measured, for example 5m, 12' 6\" or 380cm.");
+            return false;
+        }
+        return resize(std::fabs(v));
+    }
     if (m_stage != Stage::Measuring || !m_guideMode || !parseTypedLength(text, v)) {
         m_ctx.status("Type a distance, for example 2, 50cm, 1/2\" or 3'.");
         return false;
@@ -208,7 +279,7 @@ bool TapeMeasureTool::valueEntered(const Str& text) {
 }
 
 void TapeMeasureTool::cancel() {
-    if (m_stage == Stage::Measuring) setValueBox("");
+    if (m_stage != Stage::Idle) setValueBox("");
     m_stage = Stage::Idle;
     m_hoverValid = false;
     m_axis = -1;

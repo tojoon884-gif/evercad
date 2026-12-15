@@ -2,6 +2,7 @@
 
 #include "core/Color.h"
 #include "core/Geometry.h"
+#include "core/RefImage.h"
 
 #include <array>
 #include <string>
@@ -46,9 +47,25 @@ struct Face {
     bool seeThrough = false;  // derived: in a see-through group (drawn half transparent)
     int group = -1;        // -1 = loose; otherwise the id shared by all members of one group
     OptPoint center;       // set on circles and rectangles: a snap target
+    // An imported picture drawn on this face (File > Import Image; see RefImage). The picture's frame is three
+    // points: texO = its bottom-left corner, texU = bottom-right, texV = top-left. They move with the face (like the
+    // snap center), so moving, turning or scaling the face carries the picture along.
+    std::shared_ptr<const RefImage> image;
+    Vec3 texO, texU, texV;
 
     bool invisible() const { return hidden || offLayer; }
     bool pickable() const { return !hidden && !offLayer && !faded; }
+
+    // Applies `map` to the points that ride along with the corners: the snap center and the picture's frame.
+    template <class Fn>
+    void mapExtras(const Fn& map) {
+        if (center.set) center.p = map(center.p);
+        if (image) {
+            texO = map(texO);
+            texU = map(texU);
+            texV = map(texV);
+        }
+    }
 
     // Newell's method: robust normal for any planar polygon.
     Vec3 normal() const {
@@ -306,6 +323,7 @@ public:
     // Guide points: marks to snap to (made by the former Tape Measure tool; still read from files). Like guide lines they are not model geometry.
     const std::vector<GuidePoint>& guidePoints() const { return m_guidePoints; }
     void addGuidePoint(const Vec3& p);
+    void eraseGuidePoint(int index);
     // Selects one guide point (with `additive` it toggles). Guide points are deleted with the
     // rest of the selection (eraseSelected) but are not moved, rotated or scaled.
     void selectGuidePoint(int index, bool additive);
@@ -461,6 +479,16 @@ public:
     Document copySelection(const Vec3& shift) const;
     // Bounds of the selected edges and faces. False if nothing is selected.
     bool selectionBounds(Vec3& lo, Vec3& hi) const;
+
+    // ---- Imported pictures (File > Import Image). Adds `img` as a flat rectangle `width` wide (its height follows
+    // the picture's proportions) lying on the ground with its bottom-left corner at `origin`, inside a new top-level
+    // group named after the picture, which ends up selected (alone). Returns the group's id (-1 if img is null or
+    // width is not positive). Callers record() history first.
+    int addImage(std::shared_ptr<const RefImage> img, const Vec3& origin, float width);
+
+    // Resizes the whole model about `pivot` by `factor` (> 0): every edge, face, picture, guide, guide point and
+    // dimension, locked and hidden ones too (SketchUp: Tape Measure > "Resize the model?"). Callers record() first.
+    void scaleModel(const Vec3& pivot, float factor);
 
     // Axis-aligned bounds. Returns false for an empty document. `shownOnly` leaves out hidden objects and hidden
     // layers (false if nothing is shown).

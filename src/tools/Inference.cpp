@@ -59,6 +59,70 @@ void alignPlaneToEdge(const Document& doc, const PointerEvent& ev, DrawPlane& pl
 }
 }  // namespace
 
+std::vector<int> edgesThrough(const Document& doc, const Vec3& p) {
+    std::vector<int> out;
+    const auto& edges = doc.edges();
+    for (size_t i = 0; i < edges.size(); ++i) {
+        const Edge& e = edges[i];
+        if (!doc.canSnap(e)) continue;
+        const Vec3 ab = e.b - e.a;
+        const float len2 = ab.lengthSquared();
+        if (len2 < 1e-12f) continue;
+        const float t = Vec3::dotProduct(p - e.a, ab) / len2;
+        if (t < -1e-4f || t > 1.f + 1e-4f) continue;
+        if ((e.a + ab * t - p).length() < 1e-3f) out.push_back(int(i));
+    }
+    return out;
+}
+
+std::vector<EdgeInference> edgeInferences(const Document& doc, const Vec3& start) {
+    std::vector<EdgeInference> out;
+    auto add = [&](Vec3 d, bool perpendicular) {
+        if (d.length() < 1e-6f) return;
+        d = d.normalized();
+        for (int k = 0; k < 3; ++k)
+            if (std::fabs(d[k]) > 0.9999f) return;  // a world axis: the red / green / blue inference covers it
+        for (const EdgeInference& o : out)
+            if (std::fabs(Vec3::dotProduct(o.dir, d)) > 0.9999f) return;
+        out.push_back({d, perpendicular});
+    };
+    for (int i : edgesThrough(doc, start)) {
+        const Edge& e = doc.edges()[size_t(i)];
+        const Vec3 ed = (e.b - e.a).normalized();
+        bool onSurface = false;
+        for (const Face& f : doc.faces()) {
+            if (!doc.canSnap(f) || f.verts.size() < 3) continue;
+            const Vec3 n = f.normal();
+            const auto inPlane = [&](const Vec3& q) { return std::fabs(Vec3::dotProduct(q - f.verts[0], n)) < 1e-3f; };
+            if (!inPlane(e.a) || !inPlane(e.b)) continue;
+            // the face borders the edge: some side of its outline runs along the edge
+            bool borders = false;
+            for (size_t k = 0; k < f.verts.size() && !borders; ++k) {
+                const Vec3 p = f.verts[k], q = f.verts[(k + 1) % f.verts.size()];
+                const Vec3 pq = q - p;
+                if (pq.length() < 1e-6f || std::fabs(Vec3::dotProduct(pq.normalized(), ed)) < 0.9999f) continue;
+                const Vec3 off = p - e.a;
+                borders = (off - ed * Vec3::dotProduct(off, ed)).length() < 1e-3f;  // on the edge's line
+            }
+            if (!borders) continue;
+            onSurface = true;
+            add(Vec3::crossProduct(n, ed), true);
+        }
+        if (!onSurface) add(Vec3::crossProduct(Vec3(0, 0, 1), ed), true);
+        add(ed, false);
+    }
+    return out;
+}
+
+bool overPicture(const Document& doc, const Ray& ray) {
+    // Any shown picture counts, locked ones too: a traced plan is usually locked so it cannot be moved by accident,
+    // and the drawing tools (which cannot pick a locked group) must still give the exact point on it.
+    float t = 0.f;
+    for (const Face& f : doc.faces())
+        if (f.image && !f.invisible() && rayFace(f, ray, t)) return true;
+    return false;
+}
+
 SnapResult snapToPlane(const Document& doc, const PointerEvent& ev, const DrawPlane& plane,
                        bool vertexMustBeOnPlane, bool skipSelected) {
     SnapResult r;
@@ -111,7 +175,7 @@ SnapResult snapToPlane(const Document& doc, const PointerEvent& ev, const DrawPl
         const Vec3 n = f.normal();
         const DrawPlane fp = onPlane(p) ? plane
                                         : (std::fabs(n.z()) > 0.9999f ? DrawPlane::horizontal(f.verts[0].z()) : DrawPlane());
-        if (onPlane(p) || std::fabs(n.z()) > 0.9999f) {
+        if (!f.image && (onPlane(p) || std::fabs(n.z()) > 0.9999f)) {  // a picture is traced at the exact point
             const Vec3 q = fp.at(snapValue(fp.uCoord(p), gridStep()), snapValue(fp.vCoord(p), gridStep()));
             if (pointInFace(f, q)) p = q;
         }
@@ -128,6 +192,12 @@ SnapResult snapToPlane(const Document& doc, const PointerEvent& ev, const DrawPl
     float t = 0.f;
     if (!rayPlane(ev.ray, plane.origin, plane.n, t) || t > 5000.f) return r;
     const Vec3 hit = ev.ray.o + ev.ray.d * t;
+    if (overPicture(doc, ev.ray)) {  // over a (locked) picture: the exact point, so plans can be traced
+        r.point = hit;
+        r.valid = true;
+        r.kind = SnapKind::None;
+        return r;
+    }
     r.point = plane.at(snapValue(plane.uCoord(hit), gridStep()), snapValue(plane.vCoord(hit), gridStep()));
     r.valid = true;
     r.kind = SnapKind::Grid;

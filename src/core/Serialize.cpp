@@ -1,6 +1,7 @@
 #include "core/Serialize.h"
 
 #include <cstdio>
+#include <map>
 #include <locale>
 #include <sstream>
 #include <unordered_map>
@@ -47,7 +48,25 @@ std::string serializeDocument(const Document& doc) {
         putPoint(s, e.center.set ? e.center.p : Vec3(0, 0, 0));
         s << "\n";
     }
+    // Pictures: each one once, its file's bytes in base64, before the faces that show it.
+    std::map<const RefImage*, int> imageIndex;
     for (const Face& f : doc.faces()) {
+        if (!f.image || imageIndex.count(f.image.get())) continue;
+        const int idx = int(imageIndex.size());
+        imageIndex[f.image.get()] = idx;
+        s << "IMG " << idx << ' ' << f.image->width << ' ' << f.image->height << ' ' << f.image->name << "\n";
+        s << "IMD " << idx << ' ' << refimage::toBase64(f.image->encoded) << "\n";
+    }
+    for (const Face& f : doc.faces()) {
+        if (f.image) {  // the picture on the next face
+            s << "FT " << imageIndex[f.image.get()] << ' ';
+            putPoint(s, f.texO);
+            s << ' ';
+            putPoint(s, f.texU);
+            s << ' ';
+            putPoint(s, f.texV);
+            s << "\n";
+        }
         s << "F " << f.verts.size() << ' ' << f.group << ' ' << colorCode(f.color) << ' ' << (f.center.set ? 1 : 0)
           << ' ';
         putPoint(s, f.center.set ? f.center.p : Vec3(0, 0, 0));
@@ -99,6 +118,14 @@ bool deserializeDocument(const std::string& text, Document& out, std::string& er
     std::unordered_map<int, int> groupLayer;
     std::unordered_map<int, std::string> names;
     std::unordered_set<int> locked, seeThrough;
+    struct ImageHeader {
+        int width = 0, height = 0;
+        std::string name;
+    };
+    std::unordered_map<int, ImageHeader> imageHeaders;
+    std::unordered_map<int, std::shared_ptr<const RefImage>> images;
+    std::shared_ptr<const RefImage> nextImage;  // set by FT, used by the next F
+    Vec3 nextTex[3];
 
     std::string line;
     int lineNo = 0;
@@ -162,6 +189,40 @@ bool deserializeDocument(const std::string& text, Document& out, std::string& er
             int g;
             if (!(t >> g)) return fail(lineNo, "bad see-through record.");
             seeThrough.insert(g);
+        } else if (tag == "IMG") {
+            int idx;
+            ImageHeader h;
+            if (!(t >> idx >> h.width >> h.height)) return fail(lineNo, "bad image record.");
+            std::getline(t, h.name);
+            while (!h.name.empty() && h.name.front() == ' ') h.name.erase(h.name.begin());
+            while (!h.name.empty() && (h.name.back() == '\r' || h.name.back() == ' ')) h.name.pop_back();
+            imageHeaders[idx] = h;
+        } else if (tag == "IMD") {
+            int idx;
+            std::string data;
+            if (!(t >> idx >> data)) return fail(lineNo, "bad image data record.");
+            std::vector<std::uint8_t> bytes;
+            if (!refimage::fromBase64(data, bytes)) return fail(lineNo, "bad image data.");
+            const ImageHeader& h = imageHeaders[idx];
+            auto img = std::make_shared<RefImage>();
+            img->name = h.name;
+            const refimage::Decoder decode = refimage::decoder();
+            if (!decode || !decode(bytes, img->width, img->height, img->rgba) ||
+                img->rgba.size() != size_t(img->width) * size_t(img->height) * 4) {
+                img->rgba.clear();  // no decoder here (or an unreadable picture): keep the bytes, draw the face plain
+                img->width = h.width;
+                img->height = h.height;
+            }
+            img->encoded = std::move(bytes);
+            images[idx] = std::move(img);
+        } else if (tag == "FT") {
+            int idx;
+            float v[9];
+            if (!(t >> idx >> v[0] >> v[1] >> v[2] >> v[3] >> v[4] >> v[5] >> v[6] >> v[7] >> v[8]))
+                return fail(lineNo, "bad face picture record.");
+            auto it = images.find(idx);
+            nextImage = it != images.end() ? it->second : nullptr;
+            for (int k = 0; k < 3; ++k) nextTex[k] = Vec3(v[3 * k], v[3 * k + 1], v[3 * k + 2]);
         } else if (tag == "E") {
             float v[6];
             long color;
@@ -188,6 +249,13 @@ bool deserializeDocument(const std::string& text, Document& out, std::string& er
                 if (!(t >> x >> y >> z)) return fail(lineNo, "a face has too few corner points.");
                 f.verts.emplace_back(x, y, z);
             }
+            if (nextImage) {
+                f.image = std::move(nextImage);
+                f.texO = nextTex[0];
+                f.texU = nextTex[1];
+                f.texV = nextTex[2];
+            }
+            nextImage = nullptr;
             doc.addFace(std::move(f), /*withBoundaryEdges=*/false);  // its outline is stored as E records
         } else if (tag == "G") {
             float v[6];

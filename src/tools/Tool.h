@@ -51,6 +51,10 @@ struct ToolContext {
     // off again. Use Tool::setValueBox(), which also copes with a missing callback.
     std::function<void(const Str&)> valueBox;
 
+    // A yes / no question (Tape Measure: "Resize the model?"). Unset = yes, so tests and replays need no dialog.
+    // Use Tool::ask().
+    std::function<bool(const Str&)> confirm;
+
     RunSettings runs;  // Pipe and Duct tools
     StairSettings stairs;  // Stair tool
 };
@@ -95,6 +99,7 @@ protected:
     void setValueBox(const Str& label) {
         if (m_ctx.valueBox) m_ctx.valueBox(label);
     }
+    bool ask(const Str& question) { return !m_ctx.confirm || m_ctx.confirm(question); }
 
     ToolContext& m_ctx;
 };

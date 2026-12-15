@@ -325,11 +325,11 @@ int pickGuidePoint(const Document& doc, const Ray& ray, float pixelScale, float 
 }
 
 std::optional<Vec3> pickPointOnEdge(const Document& doc, const Ray& ray, float pixelScale,
-                                         float tolerancePx) {
+                                         float tolerancePx, bool skipSelected) {
     std::optional<Vec3> best;
     float bestScore = std::numeric_limits<float>::max();
     for (const Edge& e : doc.edges()) {
-        if (!doc.canSnap(e)) continue;
+        if (!doc.canSnap(e) || (skipSelected && e.selected)) continue;
         // Closest point on the segment to the (infinite) ray line: solve for the segment
         // parameter, then clamp it to the segment.
         const Vec3 v = e.b - e.a;

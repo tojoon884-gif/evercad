@@ -177,10 +177,33 @@ void MoveTool::commitRotation(float deg) {
 
 bool MoveTool::computeEnd(const PointerEvent& ev, Vec3& out, SnapKind& kind) const {
     kind = SnapKind::None;
+    m_hasRef = false;
     if (m_axis >= 0) {
         Vec3 dir(0, 0, 0);
         dir[m_axis] = 1.f;
-        const float t = snapValue(closestParamOnLine(ev.ray, m_base, dir), linearStep());
+        float t = snapUnlessPicture(closestParamOnLine(ev.ray, m_base, dir), linearStep(), overPicture(m_ctx.doc, ev.ray));
+        // As in SketchUp: a point under the cursor (end point, midpoint, center, a point on an edge or a guide)
+        // decides how far along the axis the selection goes, so the grabbed point ends level with it. A move skips
+        // the selection's own points (they move with it); a copy may use the original's.
+        const bool skip = !m_copy;
+        std::optional<Vec3> ref;
+        SnapKind refKind = SnapKind::None;
+        if (auto sp = pickSnapPoint(m_ctx.doc, ev.ray, ev.pixelScale, 12.f, {}, skip)) {
+            ref = sp->p;
+            refKind = sp->kind;
+        } else if (auto e = pickPointOnEdge(m_ctx.doc, ev.ray, ev.pixelScale, 12.f, skip)) {
+            ref = *e;
+            refKind = SnapKind::OnEdge;
+        } else if (auto g = pickPointOnGuide(m_ctx.doc, ev.ray, ev.pixelScale, 12.f)) {
+            ref = *g;
+            refKind = SnapKind::OnGuide;
+        }
+        if (ref) {
+            t = Vec3::dotProduct(*ref - m_base, dir);
+            m_hasRef = true;
+            m_refPoint = *ref;
+            m_refKind = refKind;
+        }
         out = m_base + dir * t;
         return true;
     }
@@ -432,8 +455,9 @@ void MoveTool::mouseMove(const PointerEvent& ev) {
         if (computeEnd(ev, m_end, m_endKind)) {
             m_end = applyTyped(m_end);
             if (!m_hasTyped)
-                m_ctx.status(Str(m_copy ? "Copy mode ON - Move distance: %1" : "Move distance: %1")
-                                 .arg(lengthText((m_end - m_base).length())));
+                m_ctx.status(Str(m_copy ? "Copy mode ON - Move distance: %1%2" : "Move distance: %1%2")
+                                 .arg(lengthText((m_end - m_base).length()),
+                                      m_hasRef ? Str(" - level with: %1").arg(snapName(m_refKind)) : Str()));
         }
     } else {
         updateGripHover(ev);
@@ -565,4 +589,9 @@ void MoveTool::paintOverlay(Overlay& out) const {
         if (g.selected) out.addMarker(g.p + d, c);
     out.addLine(m_base, m_end, Vec4(0.6f, 0.6f, 0.6f, 1.f));  // the move vector, in grey
     if (isFeature(m_endKind)) out.addMarker(m_end, snapColor(m_endKind));
+    if (m_hasRef) {  // the point that sets the distance along the locked axis: marker, and a thin line to the end
+        out.addLine(m_refPoint, m_end, Vec4(0.45f, 0.45f, 0.5f, 1.f));
+        out.addMarker(m_refPoint, snapColor(m_refKind));
+        out.addMarker(m_end, snapColor(m_refKind));
+    }
 }

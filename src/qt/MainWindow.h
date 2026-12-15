@@ -62,6 +62,8 @@ private:
 
     void newDocument();
     void openFile();
+    void importImageDialog();               // File > Import Image...
+    bool importImage(const std::string& path);
     bool save(bool askForName);
     bool saveTo(const std::string& path);
     void exportModel();

@@ -16,6 +16,17 @@
 
 View::View()
     : m_ctx{m_doc, m_history, [this](const Str& s) { sendToolStatus(s); }, Color::rgb(231, 76, 60), nullptr} {
+    m_ctx.confirm = [this](const Str& question) {
+        bool yes = true;
+        if (!m_answers.empty()) {
+            yes = m_answers.front();
+            m_answers.pop_front();
+        } else if (onConfirm) {
+            yes = onConfirm(question);
+        }
+        m_log.add(yes ? "answer 1" : "answer 0");
+        return yes;
+    };
     m_ctx.valueBox = [this](const Str& label) {
         m_valueActive = !label.empty();
         m_valueLabel = label;
@@ -255,6 +266,23 @@ void View::ungroupSelection() {
     if (released > 0) m_history.record(before);
     say(released > 0 ? "Ungrouped one level. Groups that were inside stay grouped; Ungroup again to open them."
                      : "Nothing selected is grouped");
+}
+
+bool View::importImage(std::shared_ptr<const RefImage> img, const std::string& source) {
+    if (!img) return false;
+    m_log.add("image " + source);
+    cancelTool();
+    if (m_doc.context() >= 0) leaveGroup();  // a plan goes into the model itself, not into an open group
+    m_doc.setContext(-1);
+    const float width = img->width > 0 ? std::clamp(float(img->width) * 0.01f, 5.f, 60.f) : 10.f;
+    m_history.record(m_doc);
+    if (m_doc.addImage(img, Vec3(0, 0, 0), width) < 0) return false;
+    Vec3 lo, hi;
+    if (m_doc.selectionBounds(lo, hi)) m_camera.frame(lo, hi);
+    setTool("tape");
+    say("Image imported and selected. To scale it: Tape Measure, click both ends of a length you know on the picture "
+        "(a wall, a dimension line), type its real length (e.g. 12' 6\" or 3.8m) and press Enter.");
+    return true;
 }
 
 void View::deleteAllGuides() {

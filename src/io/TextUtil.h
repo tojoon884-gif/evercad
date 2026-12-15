@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -44,6 +47,14 @@ inline std::string extension(const std::string& path) {
 }
 
 inline std::string fileName(const std::string& path) { return pathFromUtf8(path).filename().u8string(); }
+
+// A whole file's bytes (UTF-8 path). False if it cannot be read.
+inline bool readBytes(const std::string& path, std::vector<std::uint8_t>& out) {
+    std::ifstream f(pathFromUtf8(path), std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return !f.bad();
+}
 
 // Locale independent number parsing ("." is always the decimal separator). False if the whole token is not a number.
 inline bool parseFloat(const std::string& s, float& out) {

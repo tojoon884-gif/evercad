@@ -11,6 +11,10 @@
 //   groups <nextId> <count>            group bookkeeping, then <count> lines "gp <child> <parent>"
 //   E ax ay az bx by bz color group cflag cx cy cz     an edge   (color: -1 = unpainted, else 0xRRGGBB)
 //   F n group color cflag cx cy cz x y z ...           a face with n corners
+//   IMG i width height name            an imported picture (File > Import Image): its pixel size and file name
+//   IMD i base64                       the picture's file bytes (PNG, JPEG...), as they were imported
+//   FT i ox oy oz ux uy uz vx vy vz    the next F record shows picture i: its bottom-left, bottom-right and
+//                                      top-left corners (older programs skip these three and draw the face plain)
 //   G ax ay az bx by bz infinite       a guide line
 //   P x y z                            a guide point
 //   D ax ay az bx by bz ox oy oz [k]   a dimension from a to b, its line moved out by o (older programs skip it);

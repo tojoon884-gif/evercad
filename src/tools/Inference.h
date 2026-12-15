@@ -21,6 +21,25 @@ inline bool parseTypedLength(const Str& text, float& meters) {
     return true;
 }
 
+// True when the surface under the cursor is an imported picture (File > Import Image). Tracing a plan needs the
+// exact point under the cursor: the plan's lines are wherever the scaled picture puts them, not on the grid, so the
+// tools skip the grid and length rounding there. Locked pictures count (a traced plan is usually locked).
+bool overPicture(const Document& doc, const Ray& ray);
+// snapValue(v, step), or v itself over a picture.
+inline float snapUnlessPicture(float v, float step, bool picture) { return picture ? v : snapValue(v, step); }
+
+// SketchUp's edge inferences for a line starting at `start`: for every edge through the start point, the direction
+// square to it across each surface it borders (perpendicular = true), and the edge's own direction. A loose edge
+// with no surface gets the horizontal direction square to it. Directions along a world axis are left out (the axis
+// inference has them already); opposite and repeated directions are kept once.
+struct EdgeInference {
+    Vec3 dir;            // unit
+    bool perpendicular;  // false: parallel to the edge
+};
+std::vector<EdgeInference> edgeInferences(const Document& doc, const Vec3& start);
+// Edges (that can be snapped to) passing through p, ends included.
+std::vector<int> edgesThrough(const Document& doc, const Vec3& p);
+
 struct SnapResult {
     Vec3 point;
     bool valid = false;

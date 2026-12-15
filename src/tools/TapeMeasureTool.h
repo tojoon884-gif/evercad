@@ -11,6 +11,10 @@
 //     along the cursor's direction (X/Y/Z lock the direction to an axis);
 //   * a second click on the start point, or on the same edge the start lies on, or typing 0, marks the point
 //     alone, with no dashed line.
+// Resize (SketchUp's way to scale an imported plan): after the second click, type the real length of what was
+// measured (5m, 12' 6") and press Enter. After a yes to the question, everything is scaled about the first point
+// so the measured length becomes the typed one: the group being edited if one is open, else the selection if there
+// is one (an imported picture is selected right after File > Import Image), else the whole model.
 // Tap Shift while measuring to freeze the current direction; tap it again to release it.
 // Ctrl (pressed and released on its own) switches guide mode off and on; with it off the tool only measures.
 // The measurement (line, length, dx/dy/dz in the status bar) stays on screen until the next click or Esc.
@@ -36,10 +40,12 @@ private:
     void finish(const Vec3& end, SnapKind kind);
     int edgeThrough(const Vec3& p) const;   // an edge the point lies on, or -1
     Str describe() const;
+    bool resize(float wanted);  // after a finished measurement: scale so it becomes `wanted` long
 
     Stage m_stage = Stage::Idle;
     bool m_guideMode = true;
     bool m_placed = false;    // the finished measurement left a guide (then only its length label is drawn over it)
+    size_t m_guidesBefore = 0, m_pointsBefore = 0;  // guide lines / points before that guide (a resize removes it)
     Vec3 m_a, m_b;
     SnapKind m_kindA = SnapKind::None;
     SnapKind m_kindB = SnapKind::None;

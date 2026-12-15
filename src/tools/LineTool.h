@@ -45,6 +45,12 @@ protected:
     mutable Vec3 m_refPoint;
     mutable SnapKind m_refKind = SnapKind::None;
     mutable int m_inferred = -1;  // axis the free direction snapped to by itself (shown in its color)
+    // Edge inferences (SketchUp's magenta lines): directions square to / along the edges through the start point,
+    // worked out once per segment, and which kind the free direction snapped to (0 none, 1 perpendicular to an
+    // edge, 2 parallel to an edge).
+    std::vector<EdgeInference> m_edgeDirs;
+    mutable int m_inferKind = 0;
+    void startSegmentAt(const Vec3& p);
 
     bool m_hasTyped = false;  // a length was typed in the value box
     float m_typedLen = 0.f;

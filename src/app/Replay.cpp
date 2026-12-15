@@ -34,9 +34,17 @@ ReplayResult replayCommands(View& view, const std::string& text,
         r.error = why + ": " + line;
         return r;
     };
-    while (std::getline(in, line)) {
+    std::vector<std::string> lines;
+    for (std::string l; std::getline(in, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        lines.push_back(std::move(l));
+    }
+    for (size_t li = 0; li < lines.size(); ++li) {
+        line = lines[li];
         ++no;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+        // A tool's question is answered on the line after the one that asks it: queue the answer first.
+        if (li + 1 < lines.size() && lines[li + 1].compare(0, 7, "answer ") == 0)
+            view.replayAnswer(lines[li + 1].size() > 7 && lines[li + 1][7] == '1');
         std::istringstream ls(line);
         std::string cmd;
         if (!(ls >> cmd) || cmd[0] == '#') continue;
@@ -203,6 +211,17 @@ ReplayResult replayCommands(View& view, const std::string& text,
             std::string err;
             if (!EvcFormat().importFile(path, part, err)) return fail("place: could not read the part (" + err + ")");
             view.startPlacing(std::move(part), textutil::pathFromUtf8(path).stem().u8string(), path);
+        } else if (cmd == "answer") {
+            // queued before the line that asked (see above)
+        } else if (cmd == "image") {
+            std::string path;
+            std::getline(ls, path);
+            while (!path.empty() && path.front() == ' ') path.erase(path.begin());
+            std::vector<std::uint8_t> bytes;
+            if (!textutil::readBytes(path, bytes)) return fail("image: could not read the picture");
+            auto img = refimage::fromBytes(std::move(bytes), textutil::fileName(path));
+            if (!img) return fail("image: not a picture this program can read");
+            view.importImage(std::move(img), path);
         } else if (cmd == "load") {
             std::string path;
             std::getline(ls, path);

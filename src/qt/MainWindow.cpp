@@ -4,6 +4,7 @@
 #include "app/Manual.h"
 #include "app/Replay.h"
 #include "app/Platform.h"
+#include "core/RefImage.h"
 #include "core/Units.h"
 #include "io/ImageIO.h"
 #include "io/EvcFormat.h"
@@ -16,6 +17,7 @@
 #include "qt/Tray.h"
 #include "qt/ToolIcons.h"
 
+#include <cstring>
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
@@ -87,7 +89,35 @@ QString htmlEscape(const std::string& s) { return qs(s).toHtmlEscaped().replace(
 
 }  // namespace
 
+namespace {
+// File types File > Import Image offers (and that a drop onto the window imports instead of opening).
+const char* kImageFilter = "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff);;All files (*)";
+bool isImageFile(const std::string& path) {
+    const std::string e = textutil::extension(path);
+    for (const char* x : {"png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff"})
+        if (e == x) return true;
+    return false;
+}
+
+// The core's picture decoder (core/RefImage.h), with QImage. Pictures wider or taller than 8192 pixels are scaled
+// down to that (a graphics card takes no bigger texture; the file's own bytes are still saved as they were).
+bool decodeImage(const std::vector<std::uint8_t>& bytes, int& width, int& height, std::vector<std::uint8_t>& rgba) {
+    QImage img = QImage::fromData(bytes.data(), int(bytes.size()));
+    if (img.isNull()) return false;
+    constexpr int kMax = 8192;
+    if (img.width() > kMax || img.height() > kMax) img = img.scaled(kMax, kMax, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    img = img.convertToFormat(QImage::Format_RGBA8888);
+    width = img.width();
+    height = img.height();
+    rgba.resize(size_t(width) * size_t(height) * 4);
+    for (int y = 0; y < height; ++y)
+        std::memcpy(&rgba[size_t(y) * size_t(width) * 4], img.constScanLine(y), size_t(width) * 4);
+    return true;
+}
+}  // namespace
+
 MainWindow::MainWindow() {
+    refimage::setDecoder(decodeImage);
     registerBuiltinFormats(m_formats);
     m_settings.load();
     if (const UnitInfo* info = unitById(m_settings.units)) {
@@ -96,6 +126,10 @@ MainWindow::MainWindow() {
     }
     m_view.onStatus = [this](const Str& s) { setStatus(s); };
     m_view.onValueBoxChanged = [this] { refresh(); };
+    m_view.onConfirm = [this](const std::string& question) {
+        return QMessageBox::question(this, "EverCad", qs(question), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) ==
+               QMessageBox::Yes;
+    };
 
     m_gl = new GLView(m_view);
     connect(m_gl, &GLView::changed, this, &MainWindow::refresh);
@@ -486,6 +520,7 @@ void MainWindow::buildMenus() {
     QMenu* file = menuBar()->addMenu("&File");
     add(file, "&New", QKeySequence::New, [this] { if (maybeSave()) newDocument(); });
     add(file, "&Open...", QKeySequence::Open, [this] { if (maybeSave()) openFile(); });
+    add(file, "&Import Image...", {}, [this] { importImageDialog(); });
     add(file, "&Save", QKeySequence::Save, [this] { save(false); });
     add(file, "Save &As...", QKeySequence("Ctrl+Shift+S"), [this] { save(true); });
     add(file, "&Export...", QKeySequence("Ctrl+Shift+E"), [this] { exportModel(); });
@@ -914,6 +949,29 @@ void MainWindow::loadFile(const std::string& path) {
     say("Opened " + path);
     refresh();
     if (m_currentPath.empty()) setWindowTitle("EverCad - " + qs(textutil::fileName(path)) + "[*]");
+}
+
+void MainWindow::importImageDialog() {
+    const QString path = QFileDialog::getOpenFileName(this, "Import Image", qs(browseDir()), kImageFilter);
+    if (path.isEmpty()) return;
+    rememberDir(ss(path));
+    importImage(ss(path));
+}
+
+bool MainWindow::importImage(const std::string& path) {
+    std::vector<std::uint8_t> bytes;
+    if (!textutil::readBytes(path, bytes)) {
+        message("Import Image", "Could not read " + path, true);
+        return false;
+    }
+    auto img = refimage::fromBytes(std::move(bytes), textutil::fileName(path));
+    if (!img) {
+        message("Import Image", "Not a picture EverCad can read: " + path, true);
+        return false;
+    }
+    m_view.importImage(std::move(img), path);
+    refresh();
+    return true;
 }
 
 void MainWindow::openFile() {
@@ -1347,6 +1405,10 @@ void MainWindow::dragEnterEvent(QDragEnterEvent* e) {
 void MainWindow::dropEvent(QDropEvent* e) {
     const QList<QUrl> urls = e->mimeData()->urls();
     if (urls.isEmpty() || !urls.first().isLocalFile()) return;
+    if (isImageFile(ss(urls.first().toLocalFile()))) {  // a picture goes into the model, like File > Import Image
+        importImage(ss(urls.first().toLocalFile()));
+        return;
+    }
     if (!maybeSave()) return;
     loadFile(ss(urls.first().toLocalFile()));
 }

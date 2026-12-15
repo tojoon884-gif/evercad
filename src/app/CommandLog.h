@@ -37,6 +37,9 @@
 //   new                   File > New
 //   load PATH             a file was opened (send that file along with the log)
 //   place PATH            the Place tool was started with the library part in PATH (an .evc file)
+//   image PATH            File > Import Image with the picture in PATH (send that file along with the log)
+//   answer 0|1            the answer to a tool's question (Tape Measure: "Resize the model?"), right after the line
+//                         that asked it
 class CommandLog {
 public:
     void add(const std::string& line) {

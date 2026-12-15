@@ -707,6 +707,7 @@ bool rebuildPlane(std::vector<Edge>& E, std::vector<Face>& F, const Plane& P, co
         if (R.donor >= 0) proto = F[size_t(R.donor)];
         proto.selected = false;
         proto.center = OptPoint{};
+        proto.image.reset();  // new walls never get the picture
         proto.group = op.group;
         for (const std::vector<Vec3>& pc : R.pieces) {
             Face f = proto;
@@ -975,6 +976,7 @@ void eraseRebuildPlane(std::vector<Edge>& E, std::vector<Face>& F, int group, co
         if (donor >= 0) proto = F[size_t(donor)];
         proto.selected = false;
         proto.center = OptPoint{};
+        proto.image.reset();  // new walls never get the picture
         proto.group = group;
         for (const std::vector<Vec3>& pc : R.pieces) {
             Face f = proto;
@@ -1141,13 +1143,14 @@ bool pushPull(Document& doc, const std::vector<int>& faces, float dist, float* a
     Face proto = f0;
     proto.selected = false;
     proto.center = OptPoint{};
+    proto.image.reset();  // new walls never get the picture
 
     std::vector<Face> fresh;
     for (int i : S) {
         Face c = DF[size_t(i)];
         c.selected = false;
         for (Vec3& v : c.verts) v += shift;
-        if (c.center.set) c.center.p += shift;
+        c.mapExtras([&](const Vec3& p) { return p + shift; });
         if (!bordered && dist < 0.f) std::reverse(c.verts.begin(), c.verts.end());  // the new bottom
         fresh.push_back(std::move(c));
     }

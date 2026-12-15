@@ -11,6 +11,7 @@
 #include "tools/ToolRegistry.h"
 
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -68,6 +69,10 @@ public:
     void groupSelection();
     void ungroupSelection();
     void deleteAllGuides();
+    // File > Import Image: lays the picture flat on the ground at the origin (1 pixel = 1 cm, kept between 5 m and
+    // 60 m wide) as a selected group, frames it and picks the Tape Measure, ready for "measure a known length, type
+    // its real length" to scale it (TapeMeasureTool). One undo step. Logged "image PATH" (`source`, the file).
+    bool importImage(std::shared_ptr<const RefImage> img, const std::string& source);
     void deleteSelection();
     void selectAll();
     void selectNone();
@@ -158,6 +163,10 @@ public:
     // Callbacks set by the App.
     std::function<void(const Str&)> onStatus;
     std::function<void()> onValueBoxChanged;  // read valueActive() / valueLabel()
+    // A yes / no question from a tool (Tape Measure: "Resize the model?"). Unset = yes. Each answer is logged
+    // ("answer 0|1", right after the line that asked), and replayAnswer() feeds a logged answer back.
+    std::function<bool(const std::string&)> onConfirm;
+    void replayAnswer(bool yes) { m_answers.push_back(yes); }
 
     // Drawing. render() draws the 3D scene into the current framebuffer region (set glViewport first).
     void render();
@@ -203,6 +212,7 @@ private:
     void textChanged();
     void drawScene(int width, int height, float pixelRatio, const Overlay& overlay);
 
+    std::deque<bool> m_answers;  // logged answers waiting for the question a replayed line asks
     Document m_doc;
     History m_history;
     Camera m_camera;

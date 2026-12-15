@@ -74,8 +74,9 @@ std::optional<SnapPoint> pickSnapPoint(const Document& doc, const Ray& ray, floa
 
 // The point on the nearest edge that lies under the cursor (within tolerancePx), so a tool
 // can show the cursor sliding along a line. Near an edge's end it returns the end point.
+// `skipSelected` ignores selected edges (a moving selection cannot snap to itself).
 std::optional<Vec3> pickPointOnEdge(const Document& doc, const Ray& ray, float pixelScale,
-                                         float tolerancePx = 10.f);
+                                         float tolerancePx = 10.f, bool skipSelected = false);
 
 // The point on the nearest guide line under the cursor (infinite guides extend past their points).
 std::optional<Vec3> pickPointOnGuide(const Document& doc, const Ray& ray, float pixelScale,

@@ -1,13 +1,16 @@
 // Records a session into a View (no window, no GL), replays the resulting command log into a fresh View and
 // checks that the two models are identical.
 #include "app/Replay.h"
+#include "core/Operations.h"
 #include "core/Picking.h"
 #include "core/Runs.h"
 #include "core/Units.h"
 #include "core/Serialize.h"
 #include "io/EvcFormat.h"
+#include "io/TextUtil.h"
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -89,6 +92,263 @@ static void testPlacePart() {
     CHECK(r.ok);
     CHECK(sameDoc(a.document(), b.document()));
     std::filesystem::remove(file);
+}
+
+// File > Import Image, then SketchUp's way to scale it: Tape Measure across a known length on the picture, type the
+// real length, Enter, answer yes. The picture (selected after the import) is scaled about the first point; the guide
+// the measurement left is removed; the picture survives save / load; the command log (with "answer") replays it.
+// A "no" changes nothing; with nothing selected the whole model is resized.
+static bool fakeDecode(const std::vector<std::uint8_t>& bytes, int& w, int& h, std::vector<std::uint8_t>& rgba) {
+    if (bytes.size() < 4 || bytes[0] != 'P') return false;
+    w = 600;  // 1 px = 1 cm on import: 6 m x 3 m
+    h = 300;
+    rgba.assign(size_t(w) * size_t(h) * 4, 200);
+    return true;
+}
+
+static const Face* imageFace(const Document& d) {
+    for (const Face& f : d.faces())
+        if (f.image) return &f;
+    return nullptr;
+}
+
+static void testImportImageAndResize() {
+    refimage::setDecoder(fakeDecode);
+    const std::string file = (std::filesystem::temp_directory_path() / "evercad_test_plan.png").u8string();
+    {
+        std::ofstream out(textutil::pathFromUtf8(file), std::ios::binary);
+        out << "PLAN-PICTURE";
+    }
+    std::vector<std::uint8_t> bytes;
+    CHECK(textutil::readBytes(file, bytes));
+    auto img = refimage::fromBytes(bytes, "plan.png");
+    CHECK(img && img->width == 600 && img->height == 300);
+    CHECK(!refimage::fromBytes({'X', 'Y', 'Z', 'W'}, "bad"));  // the decoder cannot read it
+
+    View a;
+    a.setSize(900, 600, 1.f);
+    a.setStandardView(Camera::StdView::Top);
+    CHECK(a.importImage(img, file));
+    CHECK(a.toolId() == "tape");
+    CHECK(a.document().faces().size() == 1 && a.document().edges().size() == 4);
+    const Face* f = imageFace(a.document());
+    CHECK(f && f->selected && f->group >= 0);
+    CHECK(a.document().groupName(f->group) == "Image plan.png");
+    Vec3 lo, hi;
+    CHECK(a.document().bounds(lo, hi));
+    CHECK(std::fabs(hi.x() - 6.f) < 1e-4f && std::fabs(hi.y() - 3.f) < 1e-4f);
+
+    // Measure the bottom edge (6 m on the picture), then say it is really 12 m.
+    click(a, projectToView(a, Vec3(0, 0, 0)).x(), projectToView(a, Vec3(0, 0, 0)).y());
+    click(a, projectToView(a, Vec3(6, 0, 0)).x(), projectToView(a, Vec3(6, 0, 0)).y());
+    CHECK(a.document().guidePoints().size() == 1);  // guide mode left a point
+    CHECK(a.valueActive() && a.valueLabel() == "Length");
+    type(a, "12m");
+    CHECK(a.valueEnter());
+    CHECK(a.document().bounds(lo, hi));
+    CHECK(std::fabs(lo.x()) < 1e-4f && std::fabs(hi.x() - 12.f) < 1e-3f && std::fabs(hi.y() - 6.f) < 1e-3f);
+    CHECK(a.document().guidePoints().empty() && a.document().guides().empty());  // the measuring guide is gone
+    f = imageFace(a.document());
+    CHECK(f && same(f->texO, Vec3(0, 0, 0)) && same(f->texU, Vec3(12, 0, 0)) && same(f->texV, Vec3(0, 6, 0)));
+
+    // Saved and read back: the picture's bytes, size and frame come back.
+    Document back;
+    std::string err;
+    CHECK(deserializeDocument(serializeDocument(a.document()), back, err));
+    const Face* g = imageFace(back);
+    CHECK(g && g->image->encoded == bytes && g->image->width == 600 && g->image->rgba.size() == 600u * 300u * 4u);
+    CHECK(g && same(g->texU, Vec3(12, 0, 0)) && back.groupName(g->group) == "Image plan.png");
+
+    // The log replays the import, the measurement and the yes.
+    View b;
+    const ReplayResult r = replayCommands(b, a.commandLog().text());
+    CHECK(r.ok);
+    CHECK(sameDoc(a.document(), b.document()));
+    CHECK(imageFace(b.document()) != nullptr);
+
+    // Undo goes back to the picture as imported.
+    a.undo();
+    CHECK(a.document().bounds(lo, hi) && std::fabs(hi.x() - 6.f) < 1e-4f);
+
+    // A "no": nothing changes, and the replay says no too.
+    View c;
+    c.setSize(900, 600, 1.f);
+    c.setStandardView(Camera::StdView::Top);
+    bool asked = false;
+    c.onConfirm = [&](const std::string& q) {
+        asked = q.find("Resize the selected objects?") != std::string::npos;
+        return false;
+    };
+    CHECK(c.importImage(img, file));
+    click(c, projectToView(c, Vec3(0, 0, 0)).x(), projectToView(c, Vec3(0, 0, 0)).y());
+    click(c, projectToView(c, Vec3(6, 0, 0)).x(), projectToView(c, Vec3(6, 0, 0)).y());
+    type(c, "12m");
+    c.valueEnter();
+    CHECK(asked);
+    CHECK(c.document().bounds(lo, hi) && std::fabs(hi.x() - 6.f) < 1e-4f);
+    View d;
+    CHECK(replayCommands(d, c.commandLog().text()).ok);
+    CHECK(d.document().bounds(lo, hi) && std::fabs(hi.x() - 6.f) < 1e-4f);
+
+    // Nothing selected: the whole model, guides and all, is resized ("Resize the model?").
+    c.onConfirm = [&](const std::string& q) { return q.find("Resize the model?") != std::string::npos; };
+    c.selectNone();
+    c.setTool("tape");
+    click(c, projectToView(c, Vec3(0, 0, 0)).x(), projectToView(c, Vec3(0, 0, 0)).y());
+    click(c, projectToView(c, Vec3(0, 3, 0)).x(), projectToView(c, Vec3(0, 3, 0)).y());
+    type(c, "1.5m");
+    CHECK(c.valueEnter());
+    CHECK(c.document().bounds(lo, hi) && std::fabs(hi.x() - 3.f) < 1e-3f && std::fabs(hi.y() - 1.5f) < 1e-3f);
+    CHECK(c.document().guidePoints().size() == 1);  // the guide point from the "no" measurement, scaled along
+    CHECK(c.document().guidePoints().empty() || same(c.document().guidePoints()[0].p, Vec3(3, 0, 0)));
+
+    refimage::setDecoder(nullptr);
+    std::filesystem::remove(file);
+}
+
+// Tracing an imported plan: a point clicked on the picture is the exact point under the cursor, not rounded to the
+// grid (0.5 m here; a whole foot in ft+in), and a line along an axis keeps its exact length, so walls can start and
+// end on the plan's lines wherever the scaled picture puts them.
+static void testTracePicture() {
+    refimage::setDecoder(fakeDecode);
+    auto img = refimage::fromBytes({'P', 'L', 'A', 'N'}, "plan.png");
+    View a;
+    a.setSize(900, 600, 1.f);
+    a.setStandardView(Camera::StdView::Top);
+    CHECK(a.importImage(img, "plan.png"));
+    a.selectNone();
+    a.setTool("line");
+    const Vec3 start(1.37f, 2.11f, 0.f), end(1.37f + 3.44f, 2.11f, 0.f);  // neither on the grid nor a round length
+    click(a, projectToView(a, start).x(), projectToView(a, start).y());
+    click(a, projectToView(a, end).x(), projectToView(a, end).y());
+    a.cancelCurrent();
+    bool found = false;
+    for (const Edge& e : a.document().edges()) {
+        if (e.group >= 0) continue;  // the picture's own outline
+        const bool fwd = (e.a - start).length() < 0.02f && (e.b - end).length() < 0.02f;
+        const bool back = (e.b - start).length() < 0.02f && (e.a - end).length() < 0.02f;
+        found = found || fwd || back;
+    }
+    CHECK(found);
+
+    // The same on a locked plan (the usual way to keep it from moving): the Line tool cannot pick a locked group, but
+    // the points must still not jump to the grid.
+    a.setTool("select");
+    click(a, projectToView(a, Vec3(5.5f, 0.5f, 0)).x(), projectToView(a, Vec3(5.5f, 0.5f, 0)).y());
+    a.lockSelection(true);
+    a.selectNone();
+    a.setTool("line");
+    const Vec3 s2(0.73f, 1.29f, 0.f), e2(0.73f, 1.29f + 1.13f, 0.f);
+    click(a, projectToView(a, s2).x(), projectToView(a, s2).y());
+    click(a, projectToView(a, e2).x(), projectToView(a, e2).y());
+    a.cancelCurrent();
+    found = false;
+    for (const Edge& e : a.document().edges()) {
+        if (e.group >= 0) continue;
+        found = found || ((e.a - s2).length() < 0.02f && (e.b - e2).length() < 0.02f) ||
+                ((e.b - s2).length() < 0.02f && (e.a - e2).length() < 0.02f);
+    }
+    CHECK(found);
+    refimage::setDecoder(nullptr);
+}
+
+// A line across one leg of an L-shaped surface (stored as two convex pieces with no line between them): the loop on
+// the far side of the line takes in the other piece whole, and that piece must be replaced, not left under the new
+// face (it stayed as a stray surface after Push/Pull). The faces cover the L exactly once afterwards.
+static void testSplitSoftSurface() {
+    for (int variant = 0; variant < 2; ++variant) {
+        Document d;
+        const Vec3 L[6] = {{0, 0, 0}, {3, 0, 0}, {3, 1, 0}, {1, 1, 0}, {1, 3, 0}, {0, 3, 0}};
+        for (int i = 0; i < 6; ++i) {
+            d.addEdge(L[i], L[(i + 1) % 6]);
+            autoFacesForEdge(d, L[i], L[(i + 1) % 6]);
+        }
+        CHECK(d.faces().size() >= 2);  // the L is stored as convex pieces
+        // across the long leg near its end (variant 0), or across the other leg (variant 1)
+        const Vec3 a = variant == 0 ? Vec3(2.2f, 0, 0) : Vec3(0, 2.4f, 0);
+        const Vec3 b = variant == 0 ? Vec3(2.2f, 1, 0) : Vec3(1, 2.4f, 0);
+        d.addEdge(a, b);
+        autoFacesForEdge(d, a, b);
+        float area = 0.f;
+        for (const Face& f : d.faces()) {
+            Vec3 s(0, 0, 0);
+            for (size_t i = 0; i < f.verts.size(); ++i) s += Vec3::crossProduct(f.verts[i], f.verts[(i + 1) % f.verts.size()]);
+            area += 0.5f * std::fabs(s.z());
+        }
+        CHECK(std::fabs(area - 5.f) < 1e-3f);
+        // and no point of the L lies under two faces
+        int doubled = 0;
+        for (float x = 0.05f; x < 3.f; x += 0.1f)
+            for (float y = 0.05f; y < 3.f; y += 0.1f) {
+                int n = 0;
+                for (const Face& f : d.faces()) {
+                    bool in = true;
+                    for (size_t i = 0; i < f.verts.size() && in; ++i) {
+                        const Vec3 e = f.verts[(i + 1) % f.verts.size()] - f.verts[i];
+                        in = Vec3::dotProduct(Vec3::crossProduct(e, Vec3(x, y, 0) - f.verts[i]), f.normal()) > 0.f;
+                    }
+                    n += in;
+                }
+                doubled += n > 1;
+            }
+        CHECK(doubled == 0);
+    }
+}
+
+// SketchUp's edge inferences on a box turned 30 degrees about blue (no world axis runs along or across it): a line
+// started on a top edge snaps square to that edge across the top, both when the cursor ends near the far edge (the
+// end lands exactly on the foot of the perpendicular) and in the middle of the face (the direction is square).
+static void testPerpendicularToEdge() {
+    const float c = std::cos(0.5235988f), s = std::sin(0.5235988f);
+    auto W = [&](float x, float y, float z) { return Vec3(x * c - y * s, x * s + y * c, z); };  // box -> world
+    View a;
+    a.setSize(900, 600, 1.f);
+    const Vec3 p[8] = {W(0, 0, 0), W(2, 0, 0), W(2, 1, 0), W(0, 1, 0), W(0, 0, .5f), W(2, 0, .5f), W(2, 1, .5f), W(0, 1, .5f)};
+    const int q[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 4, 7, 3}, {1, 2, 6, 5}};
+    for (const auto& f : q) {
+        Face face;
+        for (int i : f) face.verts.push_back(p[i]);
+        a.document().addFace(face);
+    }
+    a.setStandardView(Camera::StdView::Top);
+    a.zoomExtents();
+    const Vec3 along = (W(1, 0, 0) - W(0, 0, 0)).normalized();
+    auto across = [&](float x0, float x1) {  // the drawn edge across the top between box x0 and x1, or null
+        for (const Edge& e : a.document().edges()) {
+            const float ax = Vec3::dotProduct(e.a, along), bx = Vec3::dotProduct(e.b, along);
+            if (std::fabs(e.a.z() - .5f) < 1e-4f && std::fabs(e.b.z() - .5f) < 1e-4f && ax > x0 && ax < x1 && bx > x0 && bx < x1 &&
+                (e.b - e.a).length() > 0.5f)
+                return &e;
+        }
+        return static_cast<const Edge*>(nullptr);
+    };
+    auto px = [&](const Vec3& w) { return projectToView(a, w); };
+
+    // 1. End on the far edge, a few pixels off the square point.
+    a.setTool("line");
+    click(a, px(W(0.6f, 0, .5f)).x(), px(W(0.6f, 0, .5f)).y());
+    click(a, px(W(0.615f, 1, .5f)).x(), px(W(0.615f, 1, .5f)).y());
+    a.cancelCurrent();
+    const Edge* e = across(0.3f, 0.9f);
+    CHECK(e != nullptr);
+    if (e) {
+        CHECK(std::fabs(Vec3::dotProduct((e->b - e->a).normalized(), along)) < 1e-3f);  // square to the long edges
+        CHECK(std::fabs((e->b - e->a).length() - 1.f) < 1e-3f);                         // all the way across
+    }
+
+    // 2. End in the middle of the top, near the square direction: the direction is square (magenta inference).
+    click(a, px(W(1.4f, 0, .5f)).x(), px(W(1.4f, 0, .5f)).y());
+    click(a, px(W(1.415f, 0.6f, .5f)).x(), px(W(1.415f, 0.6f, .5f)).y());
+    a.cancelCurrent();
+    bool square = false;
+    for (const Edge& g : a.document().edges()) {
+        const Vec3 d = g.b - g.a;
+        const float ax = Vec3::dotProduct(g.a, along);
+        if (std::fabs(g.a.z() - .5f) < 1e-4f && std::fabs(g.b.z() - .5f) < 1e-4f && ax > 1.2f && ax < 1.6f && d.length() > 0.3f &&
+            d.length() < 0.9f)
+            square = square || std::fabs(Vec3::dotProduct(d.normalized(), along)) < 1e-3f;
+    }
+    CHECK(square);
 }
 
 // A box that was offset (a rim), hollowed, grouped and turned, then a rectangle drawn from one inner corner of the
@@ -889,6 +1149,140 @@ static void addBoxSelected(Document& d, const Vec3& lo, const Vec3& hi) {
         d.addFace(face);
     }
     d.selectAll();
+}
+
+// The axis inference must not override an intersection under the cursor. Inside a rafter's group, a line from just
+// above a corner, ended where the rafter's lower edge passes through a wall's face (an intersection snap), ends
+// exactly there; it was put on the blue axis and rounded to the length step instead, a few millimeters off. The start
+// is 3 mm out of the rafter's plane, so only the intersection snap (not the line-meets-edge one) finds the point.
+static void testLineEndsOnIntersection() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1200, 800, 1.f);
+    Document d;
+    {
+        Face side;  // the rafter's side, in the plane y = 0: lower edge z = x / 2
+        side.verts = {Vec3(0, 0, 0), Vec3(4, 0, 2), Vec3(4, 0, 2.37f), Vec3(0, 0, 0.37f)};
+        side.selected = true;
+        d.addFace(side);
+        d.selectAll();
+        d.groupSelected();
+        d.clearSelection();
+        Face wall;  // the wall's face, in the plane x = 1.4: the lower edge passes through it at (1.4, 0, 0.7)
+        wall.verts = {Vec3(1.4f, -0.5f, -0.6f), Vec3(1.4f, 0.5f, -0.6f), Vec3(1.4f, 0.5f, 0.9f), Vec3(1.4f, -0.5f, 0.9f)};
+        wall.selected = true;
+        d.addFace(wall);
+        d.groupSelected();
+        d.clearSelection();
+    }
+    a.replaceDocument(d);
+    a.setStandardView(Camera::StdView::Iso);
+    a.zoomExtents();
+    a.setTool("select");  // open the rafter's group, as a double click does
+    const IPoint in = px(a, Vec3(3.f, 0, 1.7f));
+    a.mouseDown(in, Modifiers(0));
+    a.mouseUp(in, Modifiers(0));
+    a.mouseDoubleClick(in, Modifiers(0));
+    a.mouseUp(in, Modifiers(0));
+    CHECK(a.document().context() >= 0);
+    const Vec3 top(1.4f, -0.003f, 1.07f), target(1.4f, 0, 0.7f);
+    a.document().addEdge(top, top + Vec3(-0.5f, 0, 0));  // the start: the end of a loose line in the rafter's group
+    a.setTool("line");
+    clickAt(a, top);
+    clickAt(a, target);
+    a.cancelCurrent();
+    bool found = false;
+    for (const Edge& e : a.document().edges())
+        found = found || (((e.a - top).length() < 1e-4f && (e.b - target).length() < 1e-4f) ||
+                          ((e.b - top).length() < 1e-4f && (e.a - target).length() < 1e-4f));
+    CHECK(found);
+}
+
+// A plumb line from a point on a sloped board's top edge snaps exactly where it meets the board's lower edge, even
+// where another board's edge (nearer the eye, not touching the line) crosses the same pixel; with blue inferred and
+// with Z locked. (A user could not end a plumb cut on a rafter where it meets the lower edge.)
+static void testLineMeetsEdgeBehindOther() {
+    setCurrentUnit(Unit::Meters);
+    for (int variant = 0; variant < 2; ++variant) {
+        View a;
+        a.setSize(1200, 800, 1.f);
+        Face side;  // the rafter's side, in the plane y = 0: lower edge z = x / 2, top edge 0.37 above it
+        side.verts = {Vec3(0, 0, 0), Vec3(4, 0, 2), Vec3(4, 0, 2.37f), Vec3(0, 0, 0.37f)};
+        a.document().addFace(side);
+        a.setStandardView(Camera::StdView::Iso);
+        a.zoomExtents();
+        const Vec3 start(1.4f, 0, 1.07f), target(1.4f, 0, 0.7f);  // (not the lower edge's midpoint)
+        // the other board's edge: through the target's pixel, 0.4 nearer the eye, across the view
+        const IPoint tp = px(a, target);
+        const Ray r = a.camera().ray(float(tp.x()), float(tp.y()), a.width(), a.height());
+        const Vec3 q = target - r.d.normalized() * 0.4f;
+        const Vec3 u = Vec3::crossProduct(r.d, Vec3(2, 0, 1)).normalized();  // square to the lower edge on screen
+        a.setTool("line");
+        clickAt(a, start);  // (before the other edge is there: it runs past the start on screen too)
+        a.document().addEdge(q - u * 0.3f, q + u * 0.9f);  // (its midpoint elsewhere: a real point would win)
+        if (variant == 1) a.keyPress(Key::Z);
+        // a little off the point, on the other board's edge (so that edge is the one under the cursor), as a hand is
+        const IPoint ep = px(a, q + u * 0.4f);
+        const float ex = float(ep.x() - tp.x()), ey = float(ep.y() - tp.y()), el = std::sqrt(ex * ex + ey * ey);
+        click(a, tp.x() + int(std::lround(4.f * ex / el)), tp.y() + int(std::lround(4.f * ey / el)));
+        a.cancelCurrent();
+        // a plumb line from the top edge (where the click landed, to the pixel) ending exactly on the lower edge
+        bool found = false;
+        for (const Edge& e : a.document().edges()) {
+            const Vec3 lo = e.a.z() < e.b.z() ? e.a : e.b, hi = e.a.z() < e.b.z() ? e.b : e.a;
+            found = found || (std::fabs(lo.x() - hi.x()) < 1e-4f && std::fabs(lo.y()) < 1e-4f && std::fabs(hi.y()) < 1e-4f &&
+                              std::fabs(lo.x() - start.x()) < 0.02f && std::fabs(hi.z() - (hi.x() / 2 + 0.37f)) < 1e-4f &&
+                              std::fabs(lo.z() - lo.x() / 2) < 1e-4f);
+        }
+        CHECK(found);
+    }
+}
+
+// With an axis locked, the Move tool lines the grabbed point up with a point under the cursor (as in SketchUp): a
+// copy of a board above another, locked to red, ends with its corner level with the lower board's midpoint, or with
+// a point anywhere on its edge. (A user could not place a copied board at the middle of the one below.)
+static void testMoveAxisLockReference() {
+    setCurrentUnit(Unit::Meters);
+    for (int variant = 0; variant < 2; ++variant) {
+        View a;
+        a.setSize(1400, 900, 1.f);
+        Document d;
+        addBoxSelected(d, Vec3(0, 0, 0), Vec3(3.66f, 0.1f, 0.1f));  // the lower board, 3.66 long: midpoint at 1.83
+        d.clearSelection();
+        {
+            Document up;  // the upper board, above the lower one's left end
+            addBoxSelected(up, Vec3(0, 0, 0.5f), Vec3(0.5f, 0.5f, 0.8f));  // big enough that its corner is clear of the grips
+            for (Face f : up.faces()) {
+                f.selected = true;
+                d.addFace(f);
+            }
+        }
+        a.replaceDocument(d);
+        a.setStandardView(Camera::StdView::Iso);
+        a.zoomExtents();
+        a.setTool("move");
+        const Vec3 grab(0, 0, 0.8f);  // a top corner
+        moveTo(a, grab);
+        if (variant == 0) a.keyPress(Key::Shift);  // copy (variant 0), plain move (variant 1)
+        clickAt(a, grab);
+        a.keyPress(Key::X);
+        const float target = variant == 0 ? 1.83f : 1.37f;  // the midpoint of the top front edge, or a point on it
+        clickAt(a, Vec3(target, 0, 0.1f));
+        // faces of the upper board (z above 0.4) starting at the target: all but its far side (the midpoint exactly;
+        // a point on the edge as near as the pixel the click lands on)
+        const float tol = variant == 0 ? 1e-3f : 3e-3f;
+        int moved = 0;
+        for (const Face& f : a.document().faces()) {
+            float lo = 1e9f, zlo = 1e9f;
+            for (const Vec3& v : f.verts) {
+                lo = std::min(lo, v.x());
+                zlo = std::min(zlo, v.z());
+            }
+            if (zlo > 0.4f && std::fabs(lo - target) < tol) ++moved;
+        }
+        CHECK(moved == 5);
+        CHECK(a.document().faces().size() == (variant == 0 ? 18u : 12u));
+    }
 }
 
 // Move closes a gap well under a millimeter (a user snapped a board's corner to the one 0.6 mm below it and
@@ -1808,6 +2202,13 @@ static void testPlaceDesignedStair() {
 }
 
 int main() {
+    testImportImageAndResize();
+    testTracePicture();
+    testPerpendicularToEdge();
+    testSplitSoftSurface();
+    testMoveAxisLockReference();
+    testLineMeetsEdgeBehindOther();
+    testLineEndsOnIntersection();
     testPlaceDesignedStair();
     testStairTool();
     testDimensionToolAndFlip();

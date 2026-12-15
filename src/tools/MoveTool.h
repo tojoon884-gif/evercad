@@ -19,7 +19,7 @@ public:
     using Tool::Tool;
 
     Str hint() const override {
-        return "Move: click a start point, then the destination. X/Y/Z lock the axis, type a distance + Enter, Esc cancels. Press Shift to toggle COPY mode (the original stays); right after a copy, type 5x + Enter to make 5 copies in total. Nothing stays selected afterwards. "
+        return "Move: click a start point, then the destination. X/Y/Z lock the axis (then point at any corner, midpoint or edge to line up with it), type a distance + Enter, Esc cancels. Press Shift to toggle COPY mode (the original stays); right after a copy, type 5x + Enter to make 5 copies in total. Nothing stays selected afterwards. "
                "Rotate: with something selected, blue grips appear on the face of its box under the cursor; click one, turn (15 degree steps, Shift = free), click again or type an angle + Enter.";
     }
     void mousePress(const PointerEvent& ev) override;
@@ -45,6 +45,10 @@ private:
     bool m_hasTyped = false;
     float m_typedLen = 0.f;
     int m_axis = -1;  // -1 free, 0 = X, 1 = Y, 2 = Z
+    // Along a locked axis another object's point sets how far the move goes (its projection onto the axis):
+    mutable bool m_hasRef = false;
+    mutable Vec3 m_refPoint;
+    mutable SnapKind m_refKind = SnapKind::None;
 
     // After a copy: the offset between copies, so "5x" can repeat it (the last copy is still selected).
     // Nothing stays selected after a move or copy, so the last copy is remembered by index (valid only while the

@@ -348,6 +348,11 @@ void Document::eraseGuide(int index) {
     m_guides.erase(m_guides.begin() + index);
 }
 
+void Document::eraseGuidePoint(int index) {
+    if (index < 0 || index >= int(m_guidePoints.size())) return;
+    m_guidePoints.erase(m_guidePoints.begin() + index);
+}
+
 void Document::transformSelected(const std::function<Vec3(const Vec3&)>& map, bool flipWinding) {
     moveDimensions(map);
     for (Edge& e : m_edges)
@@ -360,7 +365,7 @@ void Document::transformSelected(const std::function<Vec3(const Vec3&)>& map, bo
         if (f.selected && !f.locked) {
             for (Vec3& v : f.verts) v = map(v);
             if (flipWinding) std::reverse(f.verts.begin(), f.verts.end());
-            if (f.center.set) f.center.p = map(f.center.p);
+            f.mapExtras(map);
         }
     for (GuidePoint& g : m_guidePoints)
         if (g.selected) g.p = map(g.p);
@@ -1050,7 +1055,7 @@ void Document::translateSelected(const Vec3& d) {
     for (Face& f : m_faces)
         if (f.selected && !f.locked) {
             for (Vec3& v : f.verts) v += d;
-            if (f.center.set) f.center.p += d;
+            f.mapExtras([&](const Vec3& p) { return p + d; });
         }
     for (GuidePoint& g : m_guidePoints)
         if (g.selected) g.p += d;
@@ -1124,7 +1129,7 @@ void Document::duplicateSelected(const Vec3& d) {
         if (!f.selected) continue;
         Face n = f;
         for (Vec3& v : n.verts) v += d;
-        if (n.center.set) n.center.p += d;
+        n.mapExtras([&](const Vec3& p) { return p + d; });
         n.group = mapGroup(f.group);
         n.selected = true;
         // Outline edges only where the original has a line: adjacent coplanar faces without a line between them are
@@ -1161,7 +1166,7 @@ void Document::rotateSelected(const Vec3& pivot, const Vec3& axis, float degrees
     for (Face& f : m_faces)
         if (f.selected && !f.locked) {
             for (Vec3& v : f.verts) v = rotatePoint(v, pivot, n, rad);
-            if (f.center.set) f.center.p = rotatePoint(f.center.p, pivot, n, rad);
+            f.mapExtras([&](const Vec3& p) { return rotatePoint(p, pivot, n, rad); });
         }
     for (GuidePoint& g : m_guidePoints)
         if (g.selected) g.p = rotatePoint(g.p, pivot, n, rad);
@@ -1533,7 +1538,7 @@ int Document::insertDocument(const Document& part, const Vec3& offset, int quart
     for (const Face& f : part.m_faces) {
         Face n = f;
         for (Vec3& v : n.verts) v = place(v);
-        if (n.center.set) n.center.p = place(n.center.p);
+        n.mapExtras(place);
         n.selected = false;
         n.group = groupFor(f.group);
         m_faces.push_back(std::move(n));
@@ -1563,7 +1568,7 @@ Document Document::copySelection(const Vec3& shift) const {
         n.group = rel(f.group);
         n.faded = n.locked = false;
         for (Vec3& v : n.verts) v += shift;
-        if (n.center.set) n.center.p += shift;
+        n.mapExtras([&](const Vec3& p) { return p + shift; });
         n.selected = false;
         out.m_faces.push_back(std::move(n));
     }
@@ -2051,7 +2056,7 @@ int Document::pasteDocument(const Document& clip, const Vec3& offset) {
     for (const Face& f : clip.m_faces) {
         Face c = f;
         for (Vec3& v : c.verts) v += offset;
-        if (c.center.set) c.center.p += offset;
+        c.mapExtras([&](const Vec3& p) { return p + offset; });
         c.group = mapGroup(f.group);
         c.selected = true;
         m_faces.push_back(std::move(c));
@@ -2161,4 +2166,61 @@ bool Document::orientFace(int index) {
         if (!changed) break;
     }
     return turned;
+}
+
+// ---------------------------------------------------------------- imported pictures
+
+int Document::addImage(std::shared_ptr<const RefImage> img, const Vec3& origin, float width) {
+    if (!img || !(width > 0.f)) return -1;
+    const float height = width * img->aspect();
+    Face f;
+    f.verts = {origin, origin + Vec3(width, 0, 0), origin + Vec3(width, height, 0), origin + Vec3(0, height, 0)};
+    f.image = std::move(img);
+    f.texO = f.verts[0];
+    f.texU = f.verts[1];
+    f.texV = f.verts[3];
+    const int id = m_nextGroup++;
+    if (m_context >= 0) m_groupParent[id] = m_context;
+    f.group = id;
+    clearSelection();
+    for (size_t i = 0; i < 4; ++i) {  // its own outline, even where another object has a line in the same place
+        Edge e;
+        e.a = f.verts[i];
+        e.b = f.verts[(i + 1) % 4];
+        e.group = id;
+        e.selected = true;
+        m_edgeKeys.insert(edgeKey(e.a, e.b));
+        m_edges.push_back(e);
+    }
+    std::string name = f.image->name.empty() ? std::string("Image") : "Image " + f.image->name;
+    f.selected = true;
+    m_faces.push_back(std::move(f));
+    setGroupName(id, name);
+    refreshFlags();
+    return id;
+}
+
+void Document::scaleModel(const Vec3& pivot, float factor) {
+    if (!(factor > 0.f)) return;
+    auto map = [&](const Vec3& p) { return pivot + (p - pivot) * factor; };
+    for (Edge& e : m_edges) {
+        e.a = map(e.a);
+        e.b = map(e.b);
+        if (e.center.set) e.center.p = map(e.center.p);
+    }
+    for (Face& f : m_faces) {
+        for (Vec3& v : f.verts) v = map(v);
+        f.mapExtras(map);
+    }
+    for (Guide& g : m_guides) {
+        g.a = map(g.a);
+        g.b = map(g.b);
+    }
+    for (GuidePoint& g : m_guidePoints) g.p = map(g.p);
+    for (Dimension& d : m_dimensions) {
+        d.a = map(d.a);
+        d.b = map(d.b);
+        d.offset = d.offset * factor;
+    }
+    rebuildEdgeIndex();
 }

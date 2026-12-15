@@ -13,10 +13,13 @@ namespace {
 const char* kVertSrc = R"(#version 330 core
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aUV;
 uniform mat4 uMVP;
 out vec3 vNormal;
+out vec2 vUV;
 void main() {
     vNormal = aNormal;
+    vUV = aUV;
     gl_Position = uMVP * vec4(aPos, 1.0);
 }
 )";
@@ -24,10 +27,19 @@ void main() {
 // Two-sided lighting: abs(dot) means face winding never affects the shading.
 const char* kFragSrc = R"(#version 330 core
 in vec3 vNormal;
+in vec2 vUV;
 uniform vec4 uColor;
 uniform int uLit;
+uniform int uTex;          // 1: an imported picture, unlit so a plan reads as drawn
+uniform sampler2D uSampler;
+uniform float uFade;       // pictures outside the group being edited: mixed toward uColor (the background)
 out vec4 outColor;
 void main() {
+    if (uTex == 1) {
+        vec4 t = texture(uSampler, vUV);
+        outColor = vec4(mix(t.rgb, uColor.rgb, uFade), uColor.a);
+        return;
+    }
     if (uLit == 0) { outColor = uColor; return; }
     vec3 n = normalize(vNormal);
     vec3 l = normalize(vec3(0.4, 0.3, 0.9));
@@ -142,10 +154,12 @@ Renderer::~Renderer() {
     if (m_vao) glDeleteVertexArrays(1, &m_vao);
     if (m_thickVbo) glDeleteBuffers(1, &m_thickVbo);
     if (m_thickVao) glDeleteVertexArrays(1, &m_thickVao);
-    for (GLuint* b : {&m_faceVbo, &m_edgeVbo})
+    for (GLuint* b : {&m_faceVbo, &m_edgeVbo, &m_texVbo})
         if (*b) glDeleteBuffers(1, b);
-    for (GLuint* a : {&m_faceVao, &m_edgeVao})
+    for (GLuint* a : {&m_faceVao, &m_edgeVao, &m_texVao})
         if (*a) glDeleteVertexArrays(1, a);
+    for (auto& [img, t] : m_textures)
+        if (t.id) glDeleteTextures(1, &t.id);
 }
 
 bool Renderer::initialize() {
@@ -172,6 +186,22 @@ bool Renderer::initialize() {
         glEnableVertexAttribArray(1);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
     }
+
+    // Picture faces: position, normal, and the picture's u v.
+    glGenVertexArrays(1, &m_texVao);
+    glGenBuffers(1, &m_texVbo);
+    glBindVertexArray(m_texVao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_texVbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), reinterpret_cast<void*>(6 * sizeof(float)));
+    m_prog.use();
+    m_prog.set("uSampler", 0);
+    m_prog.set("uTex", 0);
+    glUseProgram(0);
 
     glGenVertexArrays(1, &m_thickVao);
     glGenBuffers(1, &m_thickVbo);
@@ -338,6 +368,27 @@ void Renderer::render(const Document& doc, const Overlay& overlay, const Mat4& m
                 m_prog.set("uColor", c);
                 glDrawArrays(GL_TRIANGLES, m_cache.faces[r].first, m_cache.faces[r].count);
             }
+            bool texBound = false;  // imported pictures of this level
+            for (const TexRange& t : m_cache.textured) {
+                if (t.level != lv || t.seeThrough != groupSeeThrough) continue;
+                if (!texBound) {
+                    glBindVertexArray(m_texVao);
+                    glActiveTexture(GL_TEXTURE0);
+                    m_prog.set("uTex", 1);
+                    texBound = true;
+                }
+                glBindTexture(GL_TEXTURE_2D, t.texture);
+                Vec4 c = kFadeTo;
+                c.setW(opacity);
+                m_prog.set("uColor", c);
+                m_prog.set("uFade", t.faded ? 0.7f : 0.f);
+                glDrawArrays(GL_TRIANGLES, t.first, t.count);
+            }
+            if (texBound) {
+                m_prog.set("uTex", 0);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glBindVertexArray(m_faceVao);
+            }
         }
     };
     drawFaces(false, surfaceOpacity);
@@ -357,6 +408,12 @@ void Renderer::render(const Document& doc, const Overlay& overlay, const Mat4& m
         glDisable(GL_BLEND);
     }
 
+    // Hover highlights blend with what is under them (a color with alpha < 1 is a tint). On an imported picture the
+    // tint is always light, so the plan stays readable under the cursor.
+    if (!overlay.faces.empty()) {
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+    }
     for (const Overlay::FaceHighlight& h : overlay.faces) {
         if (h.face < 0 || h.face >= int(doc.faces().size())) continue;
         const Face& f = doc.faces()[size_t(h.face)];
@@ -366,8 +423,11 @@ void Renderer::render(const Document& doc, const Overlay& overlay, const Mat4& m
             push(hl, f.verts[k]);
             push(hl, f.verts[k + 1]);
         }
-        draw(GL_TRIANGLES, hl, h.color, false);
+        Vec4 c = h.color;
+        if (f.image) c.setW(std::min(c.w(), 0.25f));
+        draw(GL_TRIANGLES, hl, c, false);
     }
+    if (!overlay.faces.empty()) glDisable(GL_BLEND);
     glDisable(GL_POLYGON_OFFSET_FILL);
 
     glBindVertexArray(m_edgeVao);
@@ -501,6 +561,14 @@ std::uint64_t Renderer::fingerprint(const Document& doc) {
         mix(std::uint32_t(f.verts.size()) | (f.selected ? 0x10000u : 0u) | (f.invisible() ? 0x20000u : 0u) | (f.faded ? 0x40000u : 0u) | (f.seeThrough ? 0x80000u : 0u));
         mixColor(f.color);
         for (const Vec3& v : f.verts) mixVec(v);
+        if (f.image) {
+            const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(f.image.get());
+            mix(std::uint32_t(p));
+            mix(std::uint32_t(std::uint64_t(p) >> 32));
+            mixVec(f.texO);
+            mixVec(f.texU);
+            mixVec(f.texV);
+        }
     }
     mix(std::uint32_t(doc.edges().size()));
     for (const Edge& e : doc.edges()) {
@@ -520,11 +588,42 @@ void Renderer::rebuildCache(const Document& doc, std::uint64_t key) {
     // Faces: grouped by stacking level, then by color, in one buffer.
     const std::vector<int> levels = faceStackLevels(doc);
     std::map<std::pair<int, std::uint64_t>, std::pair<Vec4, std::vector<float>>> faceGroups;
+    std::vector<float> texVerts;
     for (size_t fi = 0; fi < doc.faces().size(); ++fi) {
         const Face& f = doc.faces()[fi];
         if (f.invisible() || f.verts.size() < 3) continue;
         const int lv = std::min(levels[fi], 8);
         m_cache.maxLevel = std::max(m_cache.maxLevel, lv);
+        if (f.image && !f.image->rgba.empty()) {
+            // The picture's u v at a point: solve p - O = s (U - O) + t (V - O) in the picture's plane. A face that
+            // no longer lies in that plane (geometry rebuilt around it) is drawn plain instead.
+            const Vec3 a = f.texU - f.texO, b = f.texV - f.texO;
+            const float aa = Vec3::dotProduct(a, a), ab = Vec3::dotProduct(a, b), bb = Vec3::dotProduct(b, b);
+            const float det = aa * bb - ab * ab;
+            const Vec3 n = f.normal();
+            const Vec3 pn = Vec3::crossProduct(a, b);
+            const float pl = pn.length();
+            const bool inPlane = det > 1e-12f && pl > 1e-9f && std::fabs(Vec3::dotProduct(n, pn / pl)) > 0.999f &&
+                                 std::fabs(Vec3::dotProduct(f.verts[0] - f.texO, pn / pl)) < 1e-3f;
+            const GLuint tex = inPlane ? textureFor(f.image) : 0;
+            if (tex) {
+                auto put = [&](const Vec3& p) {
+                    const Vec3 d = p - f.texO;
+                    const float da = Vec3::dotProduct(d, a), db = Vec3::dotProduct(d, b);
+                    const float s = (da * bb - db * ab) / det, t = (db * aa - da * ab) / det;
+                    texVerts.insert(texVerts.end(), {p.x(), p.y(), p.z(), n.x(), n.y(), n.z(), s, 1.f - t});
+                };
+                const GLint first = GLint(texVerts.size() / 8);
+                for (size_t k = 1; k + 1 < f.verts.size(); ++k) {
+                    put(f.verts[0]);
+                    put(f.verts[k]);
+                    put(f.verts[k + 1]);
+                }
+                m_cache.textured.push_back({tex, first, GLsizei(texVerts.size() / 8) - first, lv, f.faded, f.seeThrough});
+                m_cache.anySeeThrough = m_cache.anySeeThrough || f.seeThrough;
+                continue;
+            }
+        }
         Vec4 shown = f.color.set ? toVec4(f.color) : kFaceColor;
         if (f.faded) shown = shown * 0.30f + kFadeTo * 0.70f;  // outside the group being edited
         const std::uint64_t ck = (std::uint64_t(f.color.set ? f.color.key() : 0xFFFFFFu) << 2) | (f.faded ? 1u : 0u) |
@@ -546,6 +645,10 @@ void Renderer::rebuildCache(const Document& doc, std::uint64_t key) {
     }
     glBindBuffer(GL_ARRAY_BUFFER, m_faceVbo);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(all.size() * sizeof(float)), all.empty() ? nullptr : all.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, m_texVbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(texVerts.size() * sizeof(float)), texVerts.empty() ? nullptr : texVerts.data(),
+                 GL_DYNAMIC_DRAW);
+    dropUnusedTextures();
 
     // Edges by color; selected ones are drawn thick each frame from m_cache.selected.
     std::map<std::uint32_t, std::pair<Vec4, std::vector<float>>> edgeGroups;
@@ -570,4 +673,57 @@ void Renderer::rebuildCache(const Document& doc, std::uint64_t key) {
     glBindBuffer(GL_ARRAY_BUFFER, m_edgeVbo);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(all.size() * sizeof(float)), all.empty() ? nullptr : all.data(), GL_DYNAMIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
+}
+
+GLuint Renderer::textureFor(const std::shared_ptr<const RefImage>& img) {
+    auto it = m_textures.find(img.get());
+    if (it != m_textures.end()) {
+        if (it->second.image.lock() == img) return it->second.id;
+        glDeleteTextures(1, &it->second.id);  // a new picture at the address of one that is gone
+        m_textures.erase(it);
+    }
+    GLint maxSize = 4096;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
+    // A picture bigger than the graphics card takes is sampled down (every k-th pixel) to fit.
+    int k = 1;
+    while (img->width / k > maxSize || img->height / k > maxSize) ++k;
+    const int w = img->width / k, h = img->height / k;
+    if (w < 1 || h < 1) return 0;
+    std::vector<std::uint8_t> small;
+    const std::uint8_t* pixels = img->rgba.data();
+    if (k > 1) {
+        small.resize(size_t(w) * size_t(h) * 4);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                std::memcpy(&small[(size_t(y) * size_t(w) + size_t(x)) * 4],
+                            &img->rgba[(size_t(y) * size_t(k) * size_t(img->width) + size_t(x) * size_t(k)) * 4], 4);
+        pixels = small.data();
+    }
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    // Back to OpenGL's default: Qt's text drawing over the view uploads its glyphs assuming 4, and garbles the
+    // labels (lengths, the scale bar) when it is left at 1.
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    m_textures[img.get()] = {img, id};
+    return id;
+}
+
+void Renderer::dropUnusedTextures() {
+    for (auto it = m_textures.begin(); it != m_textures.end();) {
+        if (it->second.image.expired()) {  // no longer in the model nor in the undo history
+            glDeleteTextures(1, &it->second.id);
+            it = m_textures.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }

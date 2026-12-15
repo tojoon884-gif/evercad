@@ -315,6 +315,104 @@ bool coveredByFaces(const Document& doc, const std::vector<Vec3>& poly, const st
     return false;
 }
 
+// Two coplanar faces of the group are one surface where a side of one runs along a side of the other and no line of
+// the group lies there (a soft seam between two convex pieces).
+bool softSeam(const Document& doc, const Face& f, const Face& g) {
+    const size_t nf = f.verts.size(), ng = g.verts.size();
+    for (size_t i = 0; i < nf; ++i) {
+        const Vec3 p = f.verts[i], q = f.verts[(i + 1) % nf];
+        const Vec3 pq = q - p;
+        const float len = pq.length();
+        if (len < 1e-5f) continue;
+        const Vec3 d = pq * (1.f / len);
+        for (size_t j = 0; j < ng; ++j) {
+            const Vec3 r = g.verts[j], s = g.verts[(j + 1) % ng];
+            auto offLine = [&](const Vec3& x) {
+                const Vec3 w = x - p;
+                return (w - d * Vec3::dotProduct(w, d)).length() > 1e-3f;
+            };
+            if (offLine(r) || offLine(s)) continue;
+            const float t0 = std::max(0.f, std::min(Vec3::dotProduct(r - p, d), Vec3::dotProduct(s - p, d)));
+            const float t1 = std::min(len, std::max(Vec3::dotProduct(r - p, d), Vec3::dotProduct(s - p, d)));
+            if (t1 - t0 < 1e-4f) continue;
+            // a line of the group along the shared part: a hard border, not a seam
+            const Vec3 m = p + d * (0.5f * (t0 + t1));
+            bool line = false;
+            for (const Edge& e : doc.edges()) {
+                if (e.group != f.group) continue;
+                const Vec3 ab = e.b - e.a;
+                const float l2 = ab.lengthSquared();
+                if (l2 < 1e-12f || std::fabs(Vec3::dotProduct(ab, d)) < 0.9999f * std::sqrt(l2)) continue;
+                const float t = Vec3::dotProduct(m - e.a, ab) / l2;
+                if (t > 0.f && t < 1.f && (e.a + ab * t - m).length() < 1e-3f) {
+                    line = true;
+                    break;
+                }
+            }
+            if (!line) return true;
+        }
+    }
+    return false;
+}
+
+// p (in the plane of the polygon, normal n) lies inside it or on its outline.
+bool insideOrOnPolygon(const std::vector<Vec3>& poly, const Vec3& n, const Vec3& p) {
+    const size_t c = poly.size();
+    for (size_t i = 0; i < c; ++i) {
+        const Vec3 a = poly[i], ab = poly[(i + 1) % c] - a;
+        const float l2 = ab.lengthSquared();
+        const float t = l2 > 1e-12f ? std::clamp(Vec3::dotProduct(p - a, ab) / l2, 0.f, 1.f) : 0.f;
+        if ((a + ab * t - p).length() < 1e-3f) return true;
+    }
+    Vec3 u = Vec3::crossProduct(n, std::fabs(n.x()) < 0.9f ? Vec3(1, 0, 0) : Vec3(0, 1, 0)).normalized();
+    const Vec3 v = Vec3::crossProduct(n, u);
+    bool in = false;
+    const float px = Vec3::dotProduct(p, u), py = Vec3::dotProduct(p, v);
+    for (size_t i = 0, j = c - 1; i < c; j = i++) {
+        const float xi = Vec3::dotProduct(poly[i], u), yi = Vec3::dotProduct(poly[i], v);
+        const float xj = Vec3::dotProduct(poly[j], u), yj = Vec3::dotProduct(poly[j], v);
+        if ((yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) in = !in;
+    }
+    return in;
+}
+
+// The faces a new line a-b cuts across (both ends are corners of the face and the line runs through its inside),
+// together with every piece of the same surface joined to them by soft seams. A loop the line closes may take in
+// such pieces whole (no line separates them), so they must be replaced too, or they would stay under the new face.
+std::vector<int> surfaceCutBy(const Document& doc, const Vec3& a, const Vec3& b) {
+    std::vector<int> S;
+    const auto& faces = doc.faces();
+    const Vec3 mid = (a + b) * 0.5f;
+    for (size_t i = 0; i < faces.size(); ++i) {
+        const Face& F = faces[i];
+        if (F.group != doc.context() || F.verts.size() < 3) continue;
+        bool aOn = false, bOn = false;
+        for (const Vec3& v : F.verts) {
+            aOn = aOn || nearlyEqual(v, a);
+            bOn = bOn || nearlyEqual(v, b);
+        }
+        if (!aOn || !bOn) continue;
+        const Vec3 n = F.normal();
+        bool inside = std::fabs(Vec3::dotProduct(mid - F.verts[0], n)) < 2e-3f;
+        for (size_t k = 0; k < F.verts.size() && inside; ++k) {
+            const Vec3 e = F.verts[(k + 1) % F.verts.size()] - F.verts[k];
+            inside = Vec3::dotProduct(Vec3::crossProduct(e, mid - F.verts[k]), n) > 1e-3f * e.length();
+        }
+        if (inside) S.push_back(int(i));
+    }
+    for (size_t k = 0; k < S.size(); ++k) {  // grow through soft seams, in the same plane and facing
+        const Face& F = faces[size_t(S[k])];
+        const Vec3 n = F.normal();
+        for (size_t i = 0; i < faces.size(); ++i) {
+            const Face& G = faces[i];
+            if (G.group != F.group || G.verts.size() < 3 || std::find(S.begin(), S.end(), int(i)) != S.end()) continue;
+            if (Vec3::dotProduct(G.normal(), n) < 0.9999f || std::fabs(Vec3::dotProduct(G.verts[0] - F.verts[0], n)) > 2e-3f) continue;
+            if (softSeam(doc, F, G)) S.push_back(int(i));
+        }
+    }
+    return S;
+}
+
 int autoFacesCore(Document& doc, const Vec3& a, const Vec3& b) {
     std::map<Key, Vec3> pos;
     std::map<Key, std::vector<Key>> adj;
@@ -409,6 +507,7 @@ int autoFacesCore(Document& doc, const Vec3& a, const Vec3& b) {
     int added = 0;
     std::vector<Face> embeds;  // loops lying inside a face
     std::vector<int> replaced;  // existing faces that the new faces split
+    const std::vector<int> cutSurface = surfaceCutBy(doc, a, b);
     std::vector<Face> fresh;
     for (const auto& loop : loops) {
         if (loop.size() < 3) continue;
@@ -443,7 +542,10 @@ int autoFacesCore(Document& doc, const Vec3& a, const Vec3& b) {
         }
 
         // Already covered by faces in this plane (a loop closed again, or a surface made of several pieces)?
-        if (coveredByFaces(doc, poly, replaced)) continue;  // (the faces this line splits do not count)
+        // (the faces this line splits do not count, nor the rest of their surface: the new faces replace it)
+        std::vector<int> ignore = replaced;
+        ignore.insert(ignore.end(), cutSurface.begin(), cutSurface.end());
+        if (coveredByFaces(doc, poly, ignore)) continue;
 
         Face f;
         f.verts = poly;
@@ -458,6 +560,25 @@ int autoFacesCore(Document& doc, const Vec3& a, const Vec3& b) {
     };
     if (fresh.empty()) return embedAll();
 
+    // Pieces of the cut surface that a new face covers whole go too (they would lie under it).
+    if (!replaced.empty())
+        for (int i : cutSurface) {
+            const Face& G = doc.faces()[size_t(i)];
+            Vec3 c(0, 0, 0);
+            for (const Vec3& v : G.verts) c += v;
+            c = c * (1.f / float(G.verts.size()));
+            for (const Face& f : fresh) {
+                const Vec3 n = f.normal();
+                if (std::fabs(Vec3::dotProduct(c - f.verts[0], n)) > 2e-3f) continue;
+                bool all = insideOrOnPolygon(f.verts, n, c);
+                for (size_t k = 0; k < G.verts.size() && all; ++k) all = insideOrOnPolygon(f.verts, n, G.verts[k]);
+                if (all) {
+                    replaced.push_back(i);
+                    break;
+                }
+            }
+        }
+
     std::sort(replaced.begin(), replaced.end());
     replaced.erase(std::unique(replaced.begin(), replaced.end()), replaced.end());
     // A split face passes its paint, group and facing on to the pieces.
@@ -466,6 +587,10 @@ int autoFacesCore(Document& doc, const Vec3& a, const Vec3& b) {
             const Face& old = doc.faces()[size_t(replaced[0])];
             f.color = old.color;
             f.group = old.group;
+            f.image = old.image;  // an imported picture keeps showing on the pieces
+            f.texO = old.texO;
+            f.texU = old.texU;
+            f.texV = old.texV;
             if (Vec3::dotProduct(f.normal(), old.normal()) < 0.f) std::reverse(f.verts.begin(), f.verts.end());
         }
     for (auto it = replaced.rbegin(); it != replaced.rend(); ++it) doc.eraseFace(*it);

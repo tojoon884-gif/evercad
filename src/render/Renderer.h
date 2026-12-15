@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -75,10 +76,20 @@ private:
         int level;  // faces: stacking level (see faceStackLevels)
         bool seeThrough = false;  // faces of a see-through group: blended after the solid ones
     };
+    // Faces showing an imported picture (Face::image), drawn from m_texVbo (position, normal, picture u v).
+    struct TexRange {
+        GLuint texture;
+        GLint first;
+        GLsizei count;
+        int level;
+        bool faded;
+        bool seeThrough;
+    };
     struct Cache {
         bool valid = false;
         std::uint64_t key = 0;
         std::vector<Range> faces, edges;
+        std::vector<TexRange> textured;
         int maxLevel = 0;
         bool anySeeThrough = false;  // some face is in a see-through group
         std::vector<Vec3> selected;  // selected edges, drawn thick
@@ -87,5 +98,15 @@ private:
     void rebuildCache(const Document& doc, std::uint64_t key);
     Cache m_cache;
     GLuint m_faceVao = 0, m_faceVbo = 0, m_edgeVao = 0, m_edgeVbo = 0;
+    GLuint m_texVao = 0, m_texVbo = 0;
+    // One OpenGL texture per picture, made the first time the picture is drawn and kept while the picture exists
+    // (in the model or in the undo history). Keyed by address; the weak pointer tells a reused address apart.
+    struct Texture {
+        std::weak_ptr<const RefImage> image;
+        GLuint id = 0;
+    };
+    std::map<const RefImage*, Texture> m_textures;
+    GLuint textureFor(const std::shared_ptr<const RefImage>& img);
+    void dropUnusedTextures();
     float m_pixelRatio = 1.f;
 };
