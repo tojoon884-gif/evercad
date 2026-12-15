@@ -111,8 +111,10 @@ void TwoPointShapeTool::mouseMove(const PointerEvent& ev) {
         m_hoverPlane = sp.plane;
         m_hoverCount = surfaceMode(ev) > 0 ? sp.faceCount : 0;
         m_hoverLen = sp.valid ? pickTolerance(ev.ray, ev.pixelScale, (sp.point - ev.ray.o).length(), 40.f) : 0.f;
-        if (isFeature(m_hover.kind)) m_ctx.status(snapName(m_hover.kind));
+        const Str hint = closedGroupHint(m_ctx.doc, ev.ray);
+        if (!hint.isEmpty()) m_ctx.status(hint);
         else if (m_hoverFace >= 0) m_ctx.status("On a surface: the shape is drawn on it, along its axes");
+        else m_ctx.status(Str());  // back to the tool's hint
     }
 }
 

@@ -123,6 +123,11 @@ void View::sendToolStatus(const Str& s) {
     static const char* snaps[] = {"Endpoint", "Midpoint", "Center", "On edge", "On face", "On guide", "Guide point"};
     for (const char* n : snaps)
         if (s == n) return;
+    if (s.isEmpty()) {  // nothing to say: back to the tool's own hint (and the snap under the mouse)
+        m_msgKind = MsgKind::Hint;
+        refreshStatus();
+        return;
+    }
     m_msgKind = MsgKind::Tool;
     m_msg = s;
     refreshStatus();

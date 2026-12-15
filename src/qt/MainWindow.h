@@ -115,6 +115,9 @@ private:
     QAction* m_parallelAction = nullptr;
     QAction* m_undoAction = nullptr;
     QAction* m_redoAction = nullptr;
+    QAction* m_logAction = nullptr;      // Help > Command Log and Play Command Log: shown only when
+    QAction* m_playLogAction = nullptr;  // Settings::commandLogTools is on
+    void applyLogMenu();
     QLabel* m_statusLabel = nullptr;
     QLabel* m_valueLabel = nullptr;
     QLabel* m_valueBox = nullptr;

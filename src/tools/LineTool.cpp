@@ -329,7 +329,7 @@ void LineTool::mouseMove(const PointerEvent& ev) {
         m_hover.point = sp.point;
         m_hover.valid = sp.valid;
         m_hover.kind = sp.kind;
-        if (isFeature(m_hover.kind)) m_ctx.status(snapName(m_hover.kind));
+        m_ctx.status(closedGroupHint(m_ctx.doc, ev.ray));  // empty: back to the tool's hint
     }
 }
 

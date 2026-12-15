@@ -25,6 +25,10 @@ inline bool parseTypedLength(const Str& text, float& meters) {
 // exact point under the cursor: the plan's lines are wherever the scaled picture puts them, not on the grid, so the
 // tools skip the grid and length rounding there. Locked pictures count (a traced plan is usually locked).
 bool overPicture(const Document& doc, const Ray& ray);
+// The drawing tools' hover hint when the face under the cursor belongs to a closed group (one not opened for
+// editing): lines drawn there stay loose, outside the group, so Push/Pull cannot cut into it. Empty otherwise,
+// which sends the status bar back to the tool's own hint (the snap under the mouse is shown there by itself).
+Str closedGroupHint(const Document& doc, const Ray& ray);
 // snapValue(v, step), or v itself over a picture.
 inline float snapUnlessPicture(float v, float step, bool picture) { return picture ? v : snapValue(v, step); }
 

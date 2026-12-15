@@ -123,6 +123,15 @@ bool overPicture(const Document& doc, const Ray& ray) {
     return false;
 }
 
+Str closedGroupHint(const Document& doc, const Ray& ray) {
+    const FaceHit h = pickFace(doc, ray);
+    if (!h.valid()) return Str();
+    const int g = doc.faces()[size_t(h.index)].group;
+    if (g < 0 || doc.unitOf(g) < 0) return Str();  // loose, or the group being edited
+    return Str("On a closed group: what you draw here stays separate from it. "
+               "Double-click the group first to draw on it (then Push/Pull can cut into it).");
+}
+
 SnapResult snapToPlane(const Document& doc, const PointerEvent& ev, const DrawPlane& plane,
                        bool vertexMustBeOnPlane, bool skipSelected) {
     SnapResult r;

@@ -140,7 +140,7 @@ void ArcTool::mouseMove(const PointerEvent& ev) {
         m_hoverPlane = sp.plane;
         m_hoverCount = surfaceMode(ev) > 0 ? sp.faceCount : 0;
         m_hoverLen = sp.valid ? pickTolerance(ev.ray, ev.pixelScale, (sp.point - ev.ray.o).length(), 40.f) : 0.f;
-        if (isFeature(s.kind)) m_ctx.status(snapName(s.kind));
+        m_ctx.status(closedGroupHint(m_ctx.doc, ev.ray));  // empty: back to the tool's hint
         return;
     }
     if (!s.valid) return;

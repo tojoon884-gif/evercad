@@ -42,6 +42,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QTextDocument>
@@ -376,6 +377,7 @@ void MainWindow::showContextMenu(QPoint pos, QPoint global) {
             m_gl->setFocus();
         });
     }
+    if (any) item("Hide", true, [this] { m_view.hideSelection(); });
     if (!menu.isEmpty()) menu.addSeparator();
     if (any) {
         item("Cut", !locked, [this] { m_view.cutSelection(); });
@@ -682,15 +684,17 @@ void MainWindow::buildMenus() {
 
     QMenu* help = menuBar()->addMenu("&Help");
     add(help, "User &Manual", QKeySequence("F1"), [this] { showManual(); });
-    add(help, "&Command Log", QKeySequence("F12"), [this] {
+    // Command Log and Play Command Log are tools for problem reports: shown only when turned on in File > Settings.
+    m_logAction = add(help, "&Command Log", QKeySequence("F12"), [this] {
         if (m_logDialog && m_logDialog->isVisible()) m_logDialog->hide();
         else showCommandLog();
     });
-    add(help, "&Play Command Log...", {}, [this] {
+    m_playLogAction = add(help, "&Play Command Log...", {}, [this] {
         const QString path = QFileDialog::getOpenFileName(this, "Play Command Log", QString::fromStdString(browseDir()),
                                                           "Command logs (*.log *.txt);;All files (*)");
         if (!path.isEmpty()) playLog(path.toStdString());
     });
+    applyLogMenu();
     help->addSeparator();
     add(help, "&About EverCad", {}, [this] {
         QMessageBox::about(this, "About EverCad",
@@ -1151,6 +1155,13 @@ void MainWindow::showSettings() {
                               "Takes effect the next time EverCad starts.");
     aaNote->setWordWrap(true);
     form->addRow(aaNote);
+    auto* logTools = new QCheckBox("Command log tools");
+    logTools->setChecked(m_settings.commandLogTools);
+    form->addRow(logTools);
+    auto* logNote = new QLabel("Adds Help > Command Log (F12) and Help > Play Command Log, for problem reports. "
+                               "The session is recorded either way.");
+    logNote->setWordWrap(true);
+    form->addRow(logNote);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
@@ -1162,7 +1173,19 @@ void MainWindow::showSettings() {
         m_settings.save();
         say("Edge smoothing changes when EverCad is started again");
     }
+    if (logTools->isChecked() != m_settings.commandLogTools) {
+        m_settings.commandLogTools = logTools->isChecked();
+        m_settings.save();
+        applyLogMenu();
+    }
     applyUnit(units->currentData().toInt());
+}
+
+void MainWindow::applyLogMenu() {
+    const bool on = m_settings.commandLogTools;
+    if (m_logAction) m_logAction->setVisible(on);  // a hidden action's shortcut (F12) does not fire either
+    if (m_playLogAction) m_playLogAction->setVisible(on);
+    if (!on && m_logDialog) m_logDialog->hide();
 }
 
 void MainWindow::setTransparency(int percent) {

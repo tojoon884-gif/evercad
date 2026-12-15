@@ -1151,6 +1151,46 @@ static void addBoxSelected(Document& d, const Vec3& lo, const Vec3& hi) {
     d.selectAll();
 }
 
+// Drawing tools hovering a closed group's face say that what is drawn there stays outside the group, and that a
+// double-click opens it; inside the open group (or over loose geometry) they don't (log8: a rectangle drawn on a
+// closed rafter could not be pushed into an opening).
+static void testClosedGroupHint() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1200, 800, 1.f);
+    Str status;
+    a.onStatus = [&status](const Str& s) { status = s; };
+    Document d;
+    addBoxSelected(d, Vec3(0, 0, 0), Vec3(2, 2, 1));
+    d.groupSelected();
+    d.clearSelection();
+    Face loose;
+    loose.verts = {Vec3(4, 0, 3), Vec3(6, 0, 3), Vec3(6, 2, 3), Vec3(4, 2, 3)};  // above the box: never behind it
+    d.addFace(loose);
+    a.replaceDocument(d);
+    a.setStandardView(Camera::StdView::Iso);
+    a.zoomExtents();
+    const Vec3 onTop(1.3f, 0.7f, 1.f), onLoose(5.3f, 0.7f, 3.f);
+    const auto hinted = [&status] { return status.find("closed group") != std::string::npos; };
+    for (const char* tool : {"line", "rectangle", "arc"}) {
+        a.setTool(tool);
+        moveTo(a, onTop);
+        CHECK(hinted());
+        moveTo(a, onLoose);
+        CHECK(!hinted());
+    }
+    a.setTool("select");  // open the group: drawing on it is now drawing in it
+    const IPoint in = px(a, onTop);
+    a.mouseDown(in, Modifiers(0));
+    a.mouseUp(in, Modifiers(0));
+    a.mouseDoubleClick(in, Modifiers(0));
+    a.mouseUp(in, Modifiers(0));
+    CHECK(a.document().context() >= 0);
+    a.setTool("line");
+    moveTo(a, onTop);
+    CHECK(!hinted());
+}
+
 // The axis inference must not override an intersection under the cursor. Inside a rafter's group, a line from just
 // above a corner, ended where the rafter's lower edge passes through a wall's face (an intersection snap), ends
 // exactly there; it was put on the blue axis and rounded to the length step instead, a few millimeters off. The start
@@ -2209,6 +2249,7 @@ int main() {
     testMoveAxisLockReference();
     testLineMeetsEdgeBehindOther();
     testLineEndsOnIntersection();
+    testClosedGroupHint();
     testPlaceDesignedStair();
     testStairTool();
     testDimensionToolAndFlip();

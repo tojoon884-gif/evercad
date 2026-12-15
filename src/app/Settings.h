@@ -10,6 +10,7 @@ struct Settings {
     int antialias = 4;
     std::string trayOpen = "Library|Paint Color";  // Qt window: the Default Tray's open panels, '|'-separated
     std::string trayKnown = "Library|Paint Color";  // ... panels the tray had when saved (newer panels start open)
+    bool commandLogTools = false;  // Help > Command Log / Play Command Log shown (File > Settings)
     bool trayShown = true;                          // ... and whether the tray is shown at all          // multisampling of the 3D view: 0 (off), 2, 4 or 8 samples; read at start-up
 
     void load();

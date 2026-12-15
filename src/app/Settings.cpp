@@ -21,6 +21,7 @@ void Settings::load() {
         else if (k == "trayOpen") trayOpen = v;
         else if (k == "trayKnown") trayKnown = v;
         else if (k == "trayShown") trayShown = v != "0";
+        else if (k == "commandLogTools") commandLogTools = v == "1";
         else if (k == "antialias") {
             int n = 0;
             if (textutil::parseInt(v, n) && (n == 0 || n == 2 || n == 4 || n == 8)) antialias = n;
@@ -40,6 +41,7 @@ bool Settings::save() const {
         << "antialias=" << antialias << "\n"
         << "trayOpen=" << trayOpen << "\n"
         << "trayKnown=" << trayKnown << "\n"
-        << "trayShown=" << (trayShown ? 1 : 0) << "\n";
+        << "trayShown=" << (trayShown ? 1 : 0) << "\n"
+        << "commandLogTools=" << (commandLogTools ? 1 : 0) << "\n";
     return bool(out);
 }
