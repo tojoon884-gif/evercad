@@ -37,10 +37,19 @@ std::string formatLength(float meters);
 // Same, in an explicit unit.
 std::string formatLength(float meters, Unit u);
 
+// A pipe or duct size, written the way the trade writes it: in the imperial units inches with a fraction to the
+// nearest 1/16 (3/4", 1 1/4", 16"); in the metric units whole millimeters (25 mm, 300 mm).
+std::string formatSize(float meters);
+
 // Typed length -> meters. Accepts a number with an optional unit: "2.5" (current unit), "2.5m",
 // "30cm", "120mm", "10ft", "12in", "5'", "3\"", "5' 3.5\"", "5'3". A comma works as the
 // decimal point. A leading '-' gives a negative length. Returns false if the text is not a length.
 bool parseLength(const std::string& text, double& meters);
+
+// A typed pipe or duct size -> meters. Like parseLength, but a bare number is in the trade's size unit, not the
+// model's: inches while the model is in feet/inches or inches ("3/4", "16", "1 1/4"), millimeters in the metric
+// units ("300"). A number with a unit ("50mm", "3in", "1'") means what it says.
+bool parseTradeSize(const std::string& text, double& meters);
 
 inline float linearStep() { return currentUnitInfo().linearStep; }
 inline float gridStep() { return currentUnitInfo().gridStep; }

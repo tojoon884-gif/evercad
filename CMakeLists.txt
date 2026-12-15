@@ -54,6 +54,12 @@ target_link_libraries(evercad_app PUBLIC evercad_io evercad_tools evercad_render
 add_executable(evercad_replay cli/replay.cpp)
 target_link_libraries(evercad_replay PRIVATE evercad_app)
 
+# Writes the command log of the two-story house demo (play it with Help > Play Command Log).
+add_executable(evercad_house_demo cli/house_demo.cpp)
+target_link_libraries(evercad_house_demo PRIVATE evercad_app)
+add_executable(evercad_farmhouse_demo cli/farmhouse_demo.cpp)
+target_link_libraries(evercad_farmhouse_demo PRIVATE evercad_app)
+
 # Windows: program icon (resources/evercad.ico, drawn by scripts/make_icon.py) and version details for both programs.
 set(EVERCAD_WIN_RC "")
 if(WIN32)
@@ -110,7 +116,8 @@ if(EVERCAD_QT)
                             src/qt/LibraryPanel.cpp src/qt/LibraryPanel.h src/qt/ColorPanel.cpp src/qt/ColorPanel.h src/qt/Tray.cpp src/qt/Tray.h
                             src/qt/LayersPanel.cpp src/qt/LayersPanel.h
                             src/qt/OutlinerPanel.cpp src/qt/OutlinerPanel.h
-                            src/qt/ToolIcons.cpp src/qt/ToolIcons.h ${EVERCAD_WIN_RC})
+                            src/qt/ToolIcons.cpp src/qt/ToolIcons.h
+                            src/qt/StairDialog.cpp src/qt/StairDialog.h ${EVERCAD_WIN_RC})
   add_dependencies(evercad part_library)
   target_link_libraries(evercad PRIVATE evercad_app Qt6::Widgets Qt6::OpenGLWidgets Qt6::PrintSupport)
   set_target_properties(evercad PROPERTIES WIN32_EXECUTABLE ON)  # no console window on Windows

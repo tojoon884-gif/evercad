@@ -41,6 +41,12 @@ void PlaceTool::mousePress(const PointerEvent& ev) {
     } else {
         const int id = m_ctx.doc.insertDocument(m_part, offset, m_turns);
         if (id >= 0) m_ctx.doc.setGroupName(id, m_name);  // the Outliner lists it by the part's name
+        if (id >= 0 && !m_layer.empty()) {
+            int layer = -1;
+            for (const Layer& l : m_ctx.doc.layers())
+                if (l.name == m_layer) layer = l.id;
+            m_ctx.doc.setGroupLayer(id, layer >= 0 ? layer : m_ctx.doc.addLayer(m_layer));
+        }
         m_ctx.status(Str("Placed %1 (one group: Move, Rotate or Delete it like any object)").arg(m_name));
     }
     m_valid = false;

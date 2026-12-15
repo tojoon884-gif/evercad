@@ -1,6 +1,8 @@
 #include "tools/SelectTool.h"
 
 #include "core/FillArea.h"
+#include "core/Units.h"
+#include <algorithm>
 
 Pick SelectTool::choose(const PointerEvent& ev, bool commit) {
     const Document& doc = m_ctx.doc;
@@ -51,7 +53,20 @@ void SelectTool::mousePress(const PointerEvent& ev) {
         return;
     }
 
-    // A guide line under the cursor is chosen over a face behind it (but not over an edge).
+    // A dimension under the cursor is chosen over a face behind it (but not over an edge it does not cover with its
+    // text: a dimension drawn along an edge would hide that edge otherwise).
+    {
+        const int dm = pickDimension(m_ctx.doc, ev.ray, ev.pixelScale);
+        if (dm >= 0 && (p.kind != Pick::Kind::Edge || pickDimension(m_ctx.doc, ev.ray, ev.pixelScale, 3.f) >= 0)) {
+            m_pending = false;
+            m_ctx.doc.selectDimension(dm, additive);
+            m_ctx.status(Str("Dimension selected (%1). Move, Rotate and Flip take it along; Delete removes it.")
+                             .arg(Str(formatLength(m_ctx.doc.dimensions()[size_t(dm)].length()))));
+            return;
+        }
+    }
+
+        // A guide line under the cursor is chosen over a face behind it (but not over an edge).
     if (p.kind != Pick::Kind::Edge) {
         const int gl = pickGuide(m_ctx.doc, ev.ray, ev.pixelScale);
         if (gl >= 0) {
@@ -123,6 +138,20 @@ void SelectTool::mouseTripleClick(const PointerEvent& ev) {
     if (p.kind == Pick::Kind::Edge) m_ctx.doc.selectEdge(p.index, false);
     else m_ctx.doc.selectFace(p.index, false);
     m_ctx.doc.selectConnected();
+    // Loose solids that touch (a sheet laid on joists) are all "connected": the first triple-click takes only the
+    // solid under the cursor, a second one on the same solid takes everything connected.
+    const int face = p.kind == Pick::Kind::Face ? p.index : m_ctx.doc.faceContainingEdge(p.index);
+    const std::vector<int> solid = m_ctx.doc.solidAt(face);
+    const bool again = m_solidFace >= 0 && std::find(solid.begin(), solid.end(), m_solidFace) != solid.end();
+    m_solidFace = -1;
+    if (!again && m_ctx.doc.selectSolidOnly(face)) {
+        m_solidFace = face;
+        m_ctx.status(Str("Selected the solid: %1 faces, %2 edges (it touches other geometry; triple-click again for "
+                         "everything connected). G makes it a group.")
+                         .arg(m_ctx.doc.selectedFaceCount())
+                         .arg(m_ctx.doc.selectedEdgeCount()));
+        return;
+    }
     m_ctx.status(Str("Selected everything connected: %1 faces, %2 edges. Right-click > Make Group (or G) groups them.")
                      .arg(m_ctx.doc.selectedFaceCount())
                      .arg(m_ctx.doc.selectedEdgeCount()));

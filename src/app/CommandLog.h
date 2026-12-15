@@ -28,6 +28,8 @@
 //   cmd ... closegroup lock unlock copy cut paste pasteinplace
 //   findcenter X Y        right-click > Find Center on the circle / arc edge at that pixel
 //   view N                standard view (0 top, 1 bottom, 2 front, 3 back, 4 left, 5 right, 6 iso)
+//   camera QW QX QY QZ TX TY TZ DIST ORTHO   the whole camera: turn (quaternion), target, distance, parallel 0|1.
+//                         Written with "unit" and "size" right after "new", so a log copied from there replays alone
 //   ortho 0|1             parallel projection off / on
 //   orbit|pan X Y DX DY, wheel X Y DELTA   camera navigation
 //   color R G B           paint color

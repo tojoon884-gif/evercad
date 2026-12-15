@@ -15,3 +15,9 @@ CMakeUserPresets.json
 # Personal working notes
 /HANDOFF.md
 /conversation_evercad.txt
+
+# Demo recordings (made with scripts; large)
+/video/*.mp4
+/video/frames*/
+/video/*.jpg
+/video/*.err

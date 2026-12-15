@@ -4,6 +4,7 @@
 
 #include "core/Units.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <sstream>
 
@@ -14,6 +15,12 @@ Camera::StdView stdView(int n) {
     return v[n < 0 ? 0 : (n > 6 ? 6 : n)];
 }
 }  // namespace
+
+IPoint projectToView(const View& view, const Vec3& p) {
+    float x = 0.f, y = 0.f;
+    view.camera().project(p, view.width(), view.height(), x, y);
+    return IPoint(int(std::lround(x)), int(std::lround(y)));
+}
 
 ReplayResult replayCommands(View& view, const std::string& text,
                             const std::function<bool(const std::string&, std::string&)>& load) {
@@ -75,6 +82,18 @@ ReplayResult replayCommands(View& view, const std::string& text,
             else if (cmd == "down") view.mouseDown(p, m);
             else if (cmd == "up") view.mouseUp(p, m);
             else view.mouseDoubleClick(p, m);
+        } else if (cmd == "pmove" || cmd == "pdown" || cmd == "pup" || cmd == "pdbl" || cmd == "ptpl") {
+            // The same mouse commands at a MODEL point (meters): projected with the camera as it is when played, so a
+            // scripted session (a demo, a test) does not depend on the window's size.
+            float x = 0, y = 0, z = 0;
+            if (!(ls >> x >> y >> z) || !ints(1)) return fail("needs X Y Z MODS");
+            const IPoint p = projectToView(view, Vec3(x, y, z));
+            const Modifiers m{static_cast<unsigned>(a)};
+            if (cmd == "pmove") view.mouseMove(p, m);
+            else if (cmd == "pdown") view.mouseDown(p, m);
+            else if (cmd == "pup") view.mouseUp(p, m);
+            else if (cmd == "pdbl") view.mouseDoubleClick(p, m);
+            else view.mouseTripleClick(p, m);
         } else if (cmd == "key") {
             if (!ints(1)) return fail("key needs a code");
             view.keyPress(a);
@@ -104,6 +123,11 @@ ReplayResult replayCommands(View& view, const std::string& text,
             else if (n == "closegroup") view.closeGroup();
             else if (n == "lock") view.lockSelection(true);
             else if (n == "unlock") view.lockSelection(false);
+            else if (n == "seethrough") view.seeThroughSelection(true);
+            else if (n == "solid") view.seeThroughSelection(false);
+            else if (n == "flipred") view.flipSelection(0);
+            else if (n == "flipgreen") view.flipSelection(1);
+            else if (n == "flipblue") view.flipSelection(2);
             else if (n == "copy") view.copySelection();
             else if (n == "cut") view.cutSelection();
             else if (n == "paste") view.paste();
@@ -153,8 +177,24 @@ ReplayResult replayCommands(View& view, const std::string& text,
             // The first command is the unit read from the settings at startup: the program does not re-frame the
             // camera for it (only a change in File > Settings does), so neither may the replay.
             if (r.executed > 1) view.unitsChanged();
+        } else if (cmd == "stairplace") {
+            int shape = 0, left = 1, first = 0;
+            float rise = 0, width = 0, maxRiser = 0, tread = 0, gap = 0;
+            if (!(ls >> shape >> left >> rise >> width >> maxRiser >> tread >> first >> gap) || shape < 0 || shape > 2)
+                return fail("stairplace needs SHAPE LEFT RISE WIDTH MAXRISER TREAD FIRSTRISERS GAP");
+            StairDesign d;
+            d.shape = StairShape(shape);
+            d.turnLeft = left != 0;
+            d.rise = rise, d.width = width, d.maxRiser = maxRiser, d.tread = tread, d.firstFlightRisers = first, d.gap = gap;
+            view.placeStair(d);
         } else if (cmd == "new") {
             view.replaceDocument(Document());
+        } else if (cmd == "camera") {
+            float v[8];
+            int ortho = 0;
+            if (!(ls >> v[0] >> v[1] >> v[2] >> v[3] >> v[4] >> v[5] >> v[6] >> v[7] >> ortho))
+                return fail("camera needs QW QX QY QZ TX TY TZ DIST ORTHO");
+            view.setCameraState(Quat(v[0], v[1], v[2], v[3]), Vec3(v[4], v[5], v[6]), v[7], ortho != 0);
         } else if (cmd == "place") {
             std::string path;
             std::getline(ls, path);

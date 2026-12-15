@@ -1,4 +1,5 @@
 #include "tools/ArcTool.h"
+#include "tools/DimensionTool.h"
 #include "tools/EraserTool.h"
 #include "tools/NavigationTools.h"
 #include "tools/FollowMeTool.h"
@@ -9,8 +10,10 @@
 #include "tools/PaintTool.h"
 #include "tools/PushPullTool.h"
 #include "tools/RotateTool.h"
+#include "tools/RunTools.h"
 #include "tools/TapeMeasureTool.h"
 #include "tools/SelectTool.h"
+#include "tools/StairTool.h"
 #include "tools/ShapeTools.h"
 #include "tools/ToolRegistry.h"
 
@@ -29,6 +32,8 @@ void registerBuiltinTools(ToolRegistry& r) {
     r.add(entry<RectangleTool>("rectangle", "Rectangle", Key::R, "Draw"));
     r.add(entry<CircleTool>("circle", "Circle", Key::C, "Draw"));
     r.add(entry<ArcTool>("arc", "Arc", Key::A, "Draw"));
+    r.add(entry<PipeTool>("pipe", "Pipe", Key::I, "Draw"));  // plumbing runs with elbows (tools/RunTools.h)
+    r.add(entry<DuctTool>("duct", "Duct", Key::D, "Draw"));  // HVAC duct runs
     r.add(entry<SelectTool>("select", "Select", Key::Space, "Edit"));
     r.add(entry<MoveTool>("move", "Move", Key::M, "Edit"));
     r.add(entry<RotateTool>("rotate", "Rotate", Key::Q, "Edit"));
@@ -39,6 +44,8 @@ void registerBuiltinTools(ToolRegistry& r) {
     r.add(entry<PaintTool>("paint", "Paint", Key::B));  // B for bucket, like SketchUp
     r.add(entry<EraserTool>("eraser", "Eraser", Key::E, "Edit"));
     r.add(entry<TapeMeasureTool>("tape", "Tape Measure", Key::T, "Tools"));  // measures; leaves guide points
+    r.add(entry<DimensionTool>("dimension", "Dimension", Key::N, "Tools"));  // linear dimensions (tools/DimensionTool.h)
+    r.add(entry<StairTool>("stair", "Stair", Key::K, "Tools"));  // straight stairs laid out to code (tools/StairTool.h)
     // Camera tools, SketchUp's letters. The View moves the camera while one of them is chosen.
     r.add(entry<OrbitTool>("orbit", "Orbit", Key::O, "Camera"));
     r.add(entry<PanTool>("pan", "Pan", Key::H, "Camera"));

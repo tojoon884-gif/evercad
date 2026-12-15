@@ -7,6 +7,7 @@
 #include "render/Renderer.h"
 #include "tools/Inference.h"
 #include "tools/PlaceTool.h"
+#include "tools/StairTool.h"
 
 #include "imgui.h"
 
@@ -56,6 +57,21 @@ void View::setSize(int width, int height, float pixelRatio) {
         std::snprintf(buf, sizeof buf, "size %d %d %g", m_w, m_h, double(m_ratio));
         m_log.addReplacing("size ", buf);
     }
+}
+
+void View::logViewState() {
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "size %d %d %g", m_w, m_h, double(m_ratio));
+    m_log.add(buf);
+    const Quat q = m_camera.rotation();
+    const Vec3 t = m_camera.target();
+    std::snprintf(buf, sizeof buf, "camera %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d", double(q.w), double(q.x), double(q.y),
+                  double(q.z), double(t.x()), double(t.y()), double(t.z()), double(m_camera.distance()), m_camera.ortho() ? 1 : 0);
+    m_log.add(buf);
+}
+
+void View::setCameraState(const Quat& rotation, const Vec3& target, float distance, bool ortho) {
+    m_camera.setState(rotation, target, distance, ortho);
 }
 
 void View::setPaintColor(const Color& c) {
@@ -134,6 +150,7 @@ void View::setTool(const std::string& id) {
     if (!info) return;
     m_log.add("tool " + id);
     cancelTool();
+    m_ctx.valueBox("");  // a box the old tool left open is not the new tool's
     m_tool = info->create(m_ctx);
     m_toolName = info->name;
     m_toolId = id;
@@ -177,6 +194,31 @@ void View::startPlacing(Document part, const std::string& name, const std::strin
     m_snapName.clear();
     applyContextRules();
     refreshStatus();
+}
+
+bool View::placeStair(const StairDesign& d) {
+    char line[256];
+    std::snprintf(line, sizeof line, "stairplace %d %d %.6g %.6g %.6g %.6g %d %.6g", int(d.shape), d.turnLeft ? 1 : 0,
+                  double(d.rise), double(d.width), double(d.maxRiser), double(d.tread), d.firstFlightRisers, double(d.gap));
+    m_log.add(line);
+    const StairDesignInfo info = designStair(d);
+    Document part;
+    if (!info.ok() || !buildStair(part, info.spec, stairColor())) {
+        say(Str("Stair Design: %1").arg(info.ok() ? std::string("the stair cannot be built.") : info.error));
+        return false;
+    }
+    cancelTool();
+    auto tool = std::make_unique<PlaceTool>(m_ctx, std::move(part), stairName(info.plan), [this] { m_placed = true; });
+    tool->setLayerName("Stairs");
+    m_tool = std::move(tool);
+    m_toolName = "Place Stair";
+    m_toolId = "place";
+    m_msgKind = MsgKind::Hint;
+    m_snapName.clear();
+    applyContextRules();
+    refreshStatus();
+    say("Click where the bottom of the first riser goes (its left corner, walking up). Left / Right turn the stair.");
+    return true;
 }
 
 void View::cancelTool() {
@@ -593,9 +635,14 @@ void View::cameraToolDrag(IPoint p, Modifiers m) {
 
 void View::wheel(IPoint p, float delta) {
     m_log.add("wheel " + std::to_string(p.x()) + " " + std::to_string(p.y()) + " " + std::to_string(delta));
-    // Zoom about the cursor, not the screen center. The model point under the cursor (face or edge,
-    // whichever is nearer) is the zoom pivot.
+    // Zoom about the cursor, not the screen center. A corner (or other snap point) near the cursor is the pivot
+    // itself: it stays put on screen and the camera closes in on it without ever passing it, so a corner the user
+    // is aiming at stays reachable. Otherwise the model point under the cursor (face or edge, whichever is nearer).
     const Ray ray = m_camera.ray(float(p.x()), float(p.y()), m_w, m_h);
+    if (auto sp = pickSnapPoint(m_doc, ray, m_camera.pixelScale(m_h), 20.f)) {  // a wider reach than a click: zooming aims roughly
+        m_camera.zoomAbout(sp->p, delta);
+        return;
+    }
     float pivotT = -1.f;
     const FaceHit fh = pickFace(m_doc, ray);
     if (fh.index >= 0) pivotT = fh.t;
@@ -620,7 +667,7 @@ void View::textChanged() {
 bool View::valueChar(unsigned c) {
     if (!m_valueActive || c > 0x7f) return false;
     const char ch = char(c);
-    const bool numeric = (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == ',' || ch == ';' || ch == '/';
+    const bool numeric = (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == ',' || ch == ';' || ch == '/' || ch == '*';
     const bool isLetter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
     const bool suffix = m_valueHasText && (isLetter || ch == '\'' || ch == '"' || ch == ' ');
     if (!numeric && !suffix) return false;
@@ -730,6 +777,37 @@ void View::lockSelection(bool lock) {
              : Str("Unlocked %1 group(s)").arg(n));
 }
 
+void View::seeThroughSelection(bool on) {
+    m_log.add(on ? "cmd seethrough" : "cmd solid");
+    Document before = m_doc;
+    const int n = m_doc.setSelectionSeeThrough(on);
+    if (n == 0) {
+        say(on ? "See Through: select a group first" : "Nothing selected is see-through");
+        return;
+    }
+    m_history.record(before);
+    say(on ? Str("%1 group(s) see-through: drawn half transparent (right-click > Solid to undo)").arg(n)
+           : Str("%1 group(s) solid again").arg(n));
+}
+
+void View::flipSelection(int axis) {
+    static const char* names[] = {"red", "green", "blue"};
+    if (axis < 0 || axis > 2) return;
+    m_log.add(std::string("cmd flip") + names[axis]);
+    if (!m_doc.hasSelection()) {
+        say("Flip: select something first (Select tool), then Flip Along red, green or blue.");
+        return;
+    }
+    cancelTool();
+    Document before = m_doc;
+    if (!m_doc.flipSelected(axis)) {
+        say("Flip: nothing selected can move (locked groups stay put).");
+        return;
+    }
+    m_history.record(before);
+    say(Str("Flipped along the %1 axis (Ctrl+Z undoes it).").arg(names[axis]));
+}
+
 bool View::setGroupName(int group, const std::string& name) {
     m_log.add("groupname " + std::to_string(group) + " " + name);
     Document before = m_doc;
@@ -818,11 +896,17 @@ void View::pasteInPlace() {
 }
 
 void View::addGroupBoxes(Overlay& out) const {
-    auto box = [&](Vec3 lo, Vec3 hi, const Vec4& color, bool dashed) {
+    // The box follows the group's own axes (Document::groupBox), so it hugs a board lying at an angle.
+    auto box = [&](int group, const Vec4& color, bool dashed) {
+        Vec3 ax[3], lo, hi;
+        m_doc.groupBox(group, ax, lo, hi);
         const float pad = std::max(0.002f, (hi - lo).length() * 0.004f);
         lo -= Vec3(pad, pad, pad);
         hi += Vec3(pad, pad, pad);
-        auto corner = [&](int i) { return Vec3((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z()); };
+        auto corner = [&](int i) {
+            return ax[0] * ((i & 1) ? hi.x() : lo.x()) + ax[1] * ((i & 2) ? hi.y() : lo.y()) +
+                   ax[2] * ((i & 4) ? hi.z() : lo.z());
+        };
         static const int kEdges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
         for (const auto& e : kEdges) {
             const Vec3 a = corner(e[0]), b = corner(e[1]);
@@ -835,10 +919,11 @@ void View::addGroupBoxes(Overlay& out) const {
         }
     };
     Vec3 lo, hi;
-    if (m_doc.context() >= 0 && m_doc.groupBounds(m_doc.context(), lo, hi)) box(lo, hi, Vec4(0.45f, 0.47f, 0.52f, 1.f), true);
+    if (m_doc.context() >= 0 && m_doc.groupBounds(m_doc.context(), lo, hi))
+        box(m_doc.context(), Vec4(0.45f, 0.47f, 0.52f, 1.f), true);
     for (int g : m_doc.selectedGroups())
         if (m_doc.groupBounds(g, lo, hi))
-            box(lo, hi, m_doc.isLocked(g) ? Vec4(0.90f, 0.10f, 0.10f, 1.f) : Vec4(0.15f, 0.45f, 1.00f, 1.f), false);
+            box(g, m_doc.isLocked(g) ? Vec4(0.90f, 0.10f, 0.10f, 1.f) : Vec4(0.15f, 0.45f, 1.00f, 1.f), false);
 }
 
 // ---------------------------------------------------------------- drawing
@@ -930,6 +1015,23 @@ std::vector<View::ScreenLabel> View::screenLabels() const {
     return out;
 }
 
+std::vector<View::DimensionLabel> View::dimensionLabels() const {
+    std::vector<DimensionLabel> out;
+    for (const Dimension& dm : m_doc.dimensions()) {
+        float x, y, x0, y0, x1, y1;
+        if (!m_camera.project(dm.textPoint(), m_w, m_h, x, y)) continue;
+        float angle = 0.f;
+        if (m_camera.project(dm.lineA(), m_w, m_h, x0, y0) && m_camera.project(dm.lineB(), m_w, m_h, x1, y1) &&
+            std::hypot(x1 - x0, y1 - y0) > 1.f) {
+            angle = std::atan2(y1 - y0, x1 - x0) * 57.29578f;
+            if (angle > 90.f) angle -= 180.f;
+            if (angle < -90.f) angle += 180.f;
+        }
+        out.push_back({x, y, angle, formatLength(dm.length()), dm.selected});
+    }
+    return out;
+}
+
 bool View::selectionBox(IPoint& a, IPoint& b, bool& crossing) const {
     if (!m_boxDragging) return false;
     a = m_boxStart;
@@ -978,6 +1080,14 @@ void drawScaleBar(ImDrawList* dl, float ox, float oy, const View::ScaleBar& sb, 
 }  // namespace
 
 void View::drawOverlay(ImDrawList* dl, float ox, float oy) {
+    // Dimension text, centered just above each dimension line's middle (ImGui draws text level only).
+    for (const DimensionLabel& d : dimensionLabels()) {
+        const ImVec2 ts = ImGui::CalcTextSize(d.text.c_str());
+        const ImVec2 a(ox + d.x - ts.x * 0.5f - 4, oy + d.y - ts.y - 5);
+        dl->AddRectFilled(a, ImVec2(a.x + ts.x + 8, a.y + ts.y + 2), IM_COL32(255, 255, 255, 210), 3.f);
+        dl->AddText(ImVec2(a.x + 4, a.y + 1), d.selected ? IM_COL32(30, 90, 220, 255) : IM_COL32(25, 25, 30, 255),
+                    d.text.c_str());
+    }
     for (const ScreenLabel& label : screenLabels()) {
         const float ax = label.x, ay = label.y;
         const ImVec2 ts = ImGui::CalcTextSize(label.text.c_str());

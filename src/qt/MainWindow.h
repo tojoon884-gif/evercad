@@ -35,6 +35,12 @@ public:
     ~MainWindow() override;
 
     void loadFile(const std::string& path);  // File > Open without the dialog (command line, drag and drop)
+    // Help > Play Command Log: plays a command log (Help > Command Log, or one made by a script) in the window at a
+    // watchable pace, with a drawn pointer. Besides the commands it reads these comment lines:
+    //   # pace MS       pause after each command (default 250)      # movepace MS   after each mouse move (default 15)
+    //   # wait MS       a pause                                       # caption TEXT  a banner at the bottom (no text: off)
+    // "size" lines are skipped: the log plays at the window's own size.
+    void playLog(const std::string& path);
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -64,12 +70,14 @@ private:
     void saveAsPdf();
     void chooseColor();
     void showSettings();
+    void showStairDesign();  // Tools > Stair Design... (qt/StairDialog)
     void showManual();
     void showCommandLog();
     void applyUnit(int unit);
     void setTransparency(int percent);
     void placePart(const QString& path);
     void addSelectionToLibrary();
+    void showLibrary(const QString& category = QString());  // the Library window (Library menu, F9)
     QImage partThumbnail(const Document& part);
     void releaseGL();
 
@@ -84,6 +92,7 @@ private:
     Settings m_settings;
     GLView* m_gl = nullptr;
     LibraryPanel* m_library = nullptr;
+    QDialog* m_libraryWindow = nullptr;  // holds m_library
     ColorPanel* m_colorPanel = nullptr;
     LayersPanel* m_layers = nullptr;
     EntityInfoPanel* m_entityInfo = nullptr;
@@ -114,4 +123,12 @@ private:
     QDialog* m_logDialog = nullptr;
     QPlainTextEdit* m_logText = nullptr;
     unsigned m_logRevision = ~0u;
+
+    void playStep();
+    void stopPlaying(const std::string& why);
+    class QTimer* m_playTimer = nullptr;
+    std::vector<std::string> m_playLines;
+    size_t m_playAt = 0;
+    int m_pace = 250, m_movePace = 15;
+    bool m_playDown = false;
 };

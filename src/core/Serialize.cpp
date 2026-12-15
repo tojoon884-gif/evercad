@@ -36,6 +36,7 @@ std::string serializeDocument(const Document& doc) {
     }
     for (const auto& kv : doc.groupNames()) s << "gn " << kv.first << ' ' << kv.second << "\n";
     for (int g : doc.lockedGroups()) s << "lk " << g << "\n";
+    for (int g : doc.seeThroughGroups()) s << "xr " << g << "\n";  // older versions skip it: the group is solid there
 
     for (const Edge& e : doc.edges()) {
         s << "E ";
@@ -68,6 +69,16 @@ std::string serializeDocument(const Document& doc) {
         putPoint(s, g.p);
         s << "\n";
     }
+    for (const Dimension& d : doc.dimensions()) {  // older versions skip it
+        s << "D ";
+        putPoint(s, d.a);
+        s << ' ';
+        putPoint(s, d.b);
+        s << ' ';
+        putPoint(s, d.offset);
+        if (d.axis >= 0) s << ' ' << d.axis;  // measured along one axis (older versions ignore it)
+        s << "\n";
+    }
     return s.str();
 }
 
@@ -87,7 +98,7 @@ bool deserializeDocument(const std::string& text, Document& out, std::string& er
     std::vector<Layer> layers;
     std::unordered_map<int, int> groupLayer;
     std::unordered_map<int, std::string> names;
-    std::unordered_set<int> locked;
+    std::unordered_set<int> locked, seeThrough;
 
     std::string line;
     int lineNo = 0;
@@ -147,6 +158,10 @@ bool deserializeDocument(const std::string& text, Document& out, std::string& er
             int g;
             if (!(t >> g)) return fail(lineNo, "bad lock record.");
             locked.insert(g);
+        } else if (tag == "xr") {
+            int g;
+            if (!(t >> g)) return fail(lineNo, "bad see-through record.");
+            seeThrough.insert(g);
         } else if (tag == "E") {
             float v[6];
             long color;
@@ -183,6 +198,13 @@ bool deserializeDocument(const std::string& text, Document& out, std::string& er
             float x, y, z;
             if (!(t >> x >> y >> z)) return fail(lineNo, "bad guide point record.");
             doc.addGuidePoint(Vec3(x, y, z));
+        } else if (tag == "D") {
+            float v[9];
+            if (!(t >> v[0] >> v[1] >> v[2] >> v[3] >> v[4] >> v[5] >> v[6] >> v[7] >> v[8]))
+                return fail(lineNo, "bad dimension record.");
+            int axis = -1;
+            if (!(t >> axis)) axis = -1;
+            doc.addDimension(Vec3(v[0], v[1], v[2]), Vec3(v[3], v[4], v[5]), Vec3(v[6], v[7], v[8]), axis);
         }
         // Unknown record letters are skipped on purpose (see the header comment).
     }
@@ -193,6 +215,7 @@ bool deserializeDocument(const std::string& text, Document& out, std::string& er
     doc.restoreGroups(nextGroup, std::move(parents));
     doc.restoreLayers(nextLayer, std::move(layers), std::move(groupLayer));
     doc.restoreGroupExtras(std::move(names), std::move(locked));
+    doc.restoreSeeThrough(std::move(seeThrough));
     out = std::move(doc);
     return true;
 }

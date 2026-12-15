@@ -25,6 +25,7 @@ struct Edge {
     bool offLayer = false; // derived: one of its groups is on a hidden layer (Document::refreshFlags)
     bool faded = false;    // derived: outside the group being edited (drawn faded, not picked)
     bool locked = false;   // derived: in a locked group
+    bool seeThrough = false;  // derived: in a see-through group (drawn half transparent)
     int group = -1;        // -1 = loose; otherwise the id shared by all members of one group
     OptPoint center;       // set on arc segments: the arc's center, a snap target
 
@@ -42,6 +43,7 @@ struct Face {
     bool offLayer = false; // derived: one of its groups is on a hidden layer
     bool faded = false;    // derived: outside the group being edited
     bool locked = false;   // derived: in a locked group
+    bool seeThrough = false;  // derived: in a see-through group (drawn half transparent)
     int group = -1;        // -1 = loose; otherwise the id shared by all members of one group
     OptPoint center;       // set on circles and rectangles: a snap target
 
@@ -90,6 +92,34 @@ struct GuidePoint {
     Vec3 p;
     bool selected = false;
     bool hidden = false;
+};
+
+// A linear dimension (Dimension tool): the distance from a to b, drawn as a dimension line parallel to a-b, moved
+// out from the measured points by `offset` (square to a-b), with extension lines back to the points and the length
+// as text in the middle. The text is the live distance in the current unit. Like guides it is not model geometry, but
+// it is saved, undone, selected and deleted like an object; its end points follow geometry that moves under them.
+// `axis` 0/1/2 makes it measure only the red (x), green (y) or blue (z) part of the distance: its line then runs along
+// that axis from a's extension line, and the extension line from b meets the end of it. -1 (the default) measures
+// the straight distance a-b.
+struct Dimension {
+    Vec3 a, b;
+    Vec3 offset;
+    bool selected = false;
+    int axis = -1;
+    float along() const { return axis < 0 ? (b - a).length() : (b - a)[axis]; }  // signed when axis-locked
+    float length() const { return std::fabs(along()); }
+    Vec3 measureDir() const {  // unit direction measured (zero when a and b coincide)
+        if (axis >= 0) {
+            Vec3 e(0, 0, 0);
+            e[axis] = 1.f;
+            return e;
+        }
+        const Vec3 v = b - a;
+        return v.length() > 1e-9f ? v.normalized() : Vec3(0, 0, 0);
+    }
+    Vec3 lineA() const { return a + offset; }  // the dimension line's two ends
+    Vec3 lineB() const { return axis < 0 ? b + offset : lineA() + measureDir() * along(); }
+    Vec3 textPoint() const { return (lineA() + lineB()) * 0.5f; }
 };
 
 // A layer (SketchUp: layer / tag): a name and a visibility switch for the groups put on it. Layer 0 (id 0) always
@@ -206,6 +236,14 @@ public:
     int selectConnected();
     // Index of a face whose outline contains edge `index`, or -1.
     int faceContainingEdge(int index) const;
+    // The closed solid (a shell of faces joined edge to edge, every edge used by two of them) that loose face `face`
+    // belongs to, found by walking across each edge to the face that turns most tightly inward. Where two solids
+    // touch (a sheet of plywood laid on joists, sharing lines with them) the walk stays on the first one. Empty if
+    // the face is in a group or is not part of a closed shell.
+    std::vector<int> solidAt(int face) const;
+    // Triple-click, after selectConnected: if the face's closed solid is only part of what got selected, select just
+    // that solid (its faces and lines) and return true; otherwise change nothing and return false.
+    bool selectSolidOnly(int face);
     // True if the selected faces form a closed solid: every edge is shared by
     // exactly two selected faces.
     bool selectionIsClosedVolume() const;
@@ -224,6 +262,12 @@ public:
     void selectInRect(const ScreenProject& project, ScreenRect r, bool crossing, bool additive);
 
     bool hasSelection() const;
+    // The selection's own axes, worked out from its geometry: the edge direction with the most total length,
+    // the most-used direction square to it, and their cross product (a 2x4 gives its length, width and
+    // thickness). The three are put in X, Y, Z order by which world axis each lies closest to, and point the
+    // same way as that world axis. False if no such frame exists (nothing selected, no two square directions)
+    // or it is the world frame itself.
+    bool selectionAxes(Vec3 axes[3]) const;
     int selectedEdgeCount() const;
     int selectedFaceCount() const;
 
@@ -246,6 +290,11 @@ public:
     // faces keep pointing the same way.
     void transformSelected(const std::function<Vec3(const Vec3&)>& map, bool flipWinding);
 
+    // Flip Along (SketchUp: right-click > Flip Along): mirrors the selection across the plane through the middle of
+    // its bounds, square to axis 0 (red, x), 1 (green, y) or 2 (blue, z). It stays in the same box; faces keep
+    // pointing out; selected dimensions and guide points come along. Locked groups stay. False if nothing moved.
+    bool flipSelected(int axis);
+
     // ---- Guides (see Guide). They are part of the document, so undo and save include them.
     const std::vector<Guide>& guides() const { return m_guides; }
     void addGuide(const Vec3& a, const Vec3& b, bool infinite = true);
@@ -265,6 +314,16 @@ public:
     void selectGuide(int index, bool additive);
     int selectedGuideCount() const;
 
+    // ---- Dimensions (see Dimension).
+    const std::vector<Dimension>& dimensions() const { return m_dimensions; }
+    // Adds a dimension from a to b with its line moved out by `offset` (the part of it along a-b is dropped).
+    // Returns its index, or -1 when a and b are the same point.
+    // `axis` 0..2 measures only that axis' part of a-b (see Dimension); -1 the straight distance. -1 is returned when
+    // there is nothing to measure.
+    int addDimension(const Vec3& a, const Vec3& b, const Vec3& offset, int axis = -1);
+    void selectDimension(int index, bool additive);  // with `additive` it toggles
+    int selectedDimensionCount() const;
+
     // ---- Groups. An element carries the id of the innermost group it belongs to. Groups can
     // be nested: m_groupParent maps a group id to the group that contains it (absent = top
     // level). Clicking anything selects its whole TOP-LEVEL group, and Ungroup dissolves only
@@ -275,6 +334,9 @@ public:
     // sub-groups were released (0 = nothing selected was grouped).
     int ungroupSelected();
     void eraseGroup(int id);  // removes every edge and face of the top-level group containing id
+    // Removes exactly group `id` and the groups nested in it, wherever it sits (unlike eraseGroup, never the
+    // object around it). Used by tools that rebuild a group they made (a pipe run growing click by click).
+    void eraseGroupTree(int id);
     int rootGroup(int id) const;  // top-level group containing `id` (id itself if top level, -1 if id < 0)
 
     // Group bookkeeping, exposed for the file formats (so nested groups survive save / load).
@@ -300,6 +362,8 @@ public:
     // False if nothing changed.
     bool setLayerVisible(int id, bool visible);
     int groupLayer(int group) const;  // the group's own layer (0 if never set or group < 0)
+    // Puts one group on layer `id` (0 = Layer 0). False for an unknown layer or group < 0.
+    bool setGroupLayer(int group, int id);
     // Puts every selected top-level group on layer `id`. Loose geometry is left on Layer 0. Returns how many
     // groups changed (0 if the id is unknown or no group is selected).
     int setSelectionLayer(int id);
@@ -337,6 +401,13 @@ public:
     std::vector<int> existingGroups() const;
     // Bounds of everything in the group (nested groups included).
     bool groupBounds(int group, Vec3& lo, Vec3& hi) const;
+    // The group's box along its own axes (see selectionAxes), so a 2x4 lying at an angle gets a tight box
+    // that turns with it. The world axes are kept unless the turned box is clearly tighter. lo / hi are in
+    // those axes' coordinates: corner = axes[0]*x + axes[1]*y + axes[2]*z. Call only for a group with content
+    // (groupBounds true).
+    void groupBox(int group, Vec3 axes[3], Vec3& lo, Vec3& hi) const;
+    // The same box for the selected edges and faces (the Move tool's rotation grips sit on it). False if none.
+    bool selectionBox(Vec3 axes[3], Vec3& lo, Vec3& hi) const;
     // The selected units that are groups (group ids), in id order.
     std::vector<int> selectedGroups() const;
     // Selects the group as one object (everything in it). The caller makes sure it is a unit of the context.
@@ -351,6 +422,20 @@ public:
     void setLockedPickable(bool on) { m_lockedPickable = on; }
     bool canPick(const Edge& e) const { return e.pickable() && (m_lockedPickable || !e.locked); }
     bool canPick(const Face& f) const { return f.pickable() && (m_lockedPickable || !f.locked); }
+    // Snapping (end points, points on lines, what hides a point) also sees what lies outside the group being edited,
+    // as in SketchUp: a part inside a group can be drawn, moved or pulled to the lines of the model around it. Only
+    // picking for selection and editing keeps to the open group.
+    bool canSnap(const Edge& e) const { return !e.hidden && !e.offLayer && (m_lockedPickable || !e.locked || e.faded); }
+    bool canSnap(const Face& f) const { return !f.hidden && !f.offLayer && (m_lockedPickable || !f.locked || f.faded); }
+
+    // See-through groups (right-click > See Through): drawn half transparent, so what is behind or inside them shows.
+    // Only the look changes: they are picked, snapped to and edited as usual. Nested groups inherit it.
+    bool isSeeThrough(int group) const;  // the group or one of its parents is see-through
+    bool groupSeeThroughFlag(int group) const { return m_seeThrough.count(group) > 0; }
+    int setSelectionSeeThrough(bool on);  // returns how many selected groups changed
+    bool selectionAllSeeThrough() const;  // at least one group selected, and every selected group is see-through
+    const std::unordered_set<int>& seeThroughGroups() const { return m_seeThrough; }
+    void restoreSeeThrough(std::unordered_set<int> groups);
 
     // Group names (Entity Info, Outliner). Empty = no name.
     std::string groupName(int group) const;
@@ -391,6 +476,7 @@ private:
     std::vector<Face> m_faces;
     std::vector<Guide> m_guides;
     std::vector<GuidePoint> m_guidePoints;
+    std::vector<Dimension> m_dimensions;
     // True after a box selection or Select All: the selected edges were chosen on purpose, so Delete
     // removes them too (a plain face click keeps the face outline instead).
     bool m_edgesChosen = false;
@@ -402,8 +488,13 @@ private:
     std::unordered_map<int, int> m_groupLayer;  // group -> layer id (absent = Layer 0)
     int m_context = -1;
     std::unordered_set<int> m_locked;
+    std::unordered_set<int> m_seeThrough;
     std::unordered_map<int, std::string> m_groupName;
     bool m_lockedPickable = true;
     bool inContextChain(int group) const;  // the context itself or one of its parents
+    // Moves dimensions with a change of the selection, BEFORE the geometry moves: a selected dimension moves whole,
+    // and an end point of any other dimension moves when it sits on a point of the selection that moves.
+    void moveDimensions(const std::function<Vec3(const Vec3&)>& map);
+    void forgetGroups(const std::function<bool(int)>& gone);  // drops erased groups' names, layers, flags, parents
     void copyLayersFrom(const Document& src, const std::unordered_map<int, int>& groupIds);
 };

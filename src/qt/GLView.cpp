@@ -113,6 +113,28 @@ void GLView::paintGL() {
 void GLView::paintOverlay(QPainter& p) {
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
 
+    // Dimension text: along the dimension line, just above it, on a white patch that hides the line behind it.
+    {
+        QFont df = font();
+        df.setPointSizeF(df.pointSizeF() * 1.05);
+        const QFontMetricsF dm(df);
+        p.setFont(df);
+        for (const View::DimensionLabel& d : m_view.dimensionLabels()) {
+            const QString text = QString::fromStdString(d.text);
+            const qreal w = dm.horizontalAdvance(text) + 8, h = dm.height() + 2;
+            p.save();
+            p.translate(d.x, d.y);
+            p.rotate(d.angle);
+            const QRectF box(-w / 2, -h - 1, w, h);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 255, 255, 210));
+            p.drawRoundedRect(box, 3, 3);
+            p.setPen(d.selected ? QColor(30, 90, 220) : QColor(25, 25, 30));
+            p.drawText(box, Qt::AlignCenter, text);
+            p.restore();
+        }
+    }
+
     // Tool labels (angle, length): white rounded box up and to the right of the point.
     QFont lf = font();
     lf.setBold(true);
@@ -167,6 +189,64 @@ void GLView::paintOverlay(QPainter& p) {
         p.drawText(QPointF(x0, panel.top() + 4 + sm.ascent()), top);
         p.drawText(QPointF(x0, y + 8 + sm.ascent()), bottom);
     }
+    if (m_playback || !m_caption.isEmpty()) paintPlayback(p);
+}
+
+// ------------------------------------------------------------------ playback
+
+void GLView::setPlayback(bool on) {
+    m_playback = on;
+    if (!on) m_pointer = QPoint(-1, -1);
+    update();
+}
+
+void GLView::setPlaybackPointer(QPoint pos, bool pressed) {
+    m_pointer = pos;
+    m_pointerDown = pressed;
+    update();
+}
+
+void GLView::setCaption(const QString& text) {
+    m_caption = text;
+    update();
+}
+
+// The played log's pointer (an arrow; a ring while the button is down) and the caption banner.
+void GLView::paintPlayback(QPainter& p) {
+    if (m_playback && m_pointer.x() >= 0) {
+        const QPointF o(m_pointer);
+        if (m_pointerDown) {
+            p.setPen(QPen(QColor(230, 120, 20), 2.5));
+            p.setBrush(QColor(255, 170, 60, 70));
+            p.drawEllipse(o, 14, 14);
+        }
+        QPainterPath arrow;
+        arrow.moveTo(o);
+        arrow.lineTo(o + QPointF(0, 21));
+        arrow.lineTo(o + QPointF(5, 16));
+        arrow.lineTo(o + QPointF(9, 25));
+        arrow.lineTo(o + QPointF(12.5, 23.5));
+        arrow.lineTo(o + QPointF(8.5, 14.5));
+        arrow.lineTo(o + QPointF(15, 14.5));
+        arrow.closeSubpath();
+        p.setPen(QPen(Qt::black, 1.4));
+        p.setBrush(Qt::white);
+        p.drawPath(arrow);
+    }
+    if (!m_caption.isEmpty()) {
+        QFont f = font();
+        f.setPointSizeF(f.pointSizeF() * 1.9);
+        f.setBold(true);
+        p.setFont(f);
+        const QFontMetricsF fm(f);
+        const qreal w = std::min(qreal(width()) - 40, fm.horizontalAdvance(m_caption) + 48);
+        const QRectF box((width() - w) / 2, height() - fm.height() * 2.4 - 70, w, fm.height() * 2.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(20, 30, 50, 200));
+        p.drawRoundedRect(box, 10, 10);
+        p.setPen(Qt::white);
+        p.drawText(box, Qt::AlignCenter | Qt::TextWordWrap, m_caption);
+    }
 }
 
 void GLView::touched() {
@@ -177,9 +257,16 @@ void GLView::touched() {
 // ------------------------------------------------------------------ mouse
 
 void GLView::keyReleaseEvent(QKeyEvent* e) {
+    if (m_playback) return;  // a command log is playing
     if (e->key() == Qt::Key_Control && !e->isAutoRepeat() && m_ctrlAlone) {
         m_ctrlAlone = false;
         m_view.keyPress(Key::Control);
+        touched();
+        return;
+    }
+    if (e->key() == Qt::Key_Shift && !e->isAutoRepeat() && m_shiftAlone) {
+        m_shiftAlone = false;
+        m_view.keyPress(Key::Shift);
         touched();
         return;
     }
@@ -187,8 +274,10 @@ void GLView::keyReleaseEvent(QKeyEvent* e) {
 }
 
 void GLView::mousePressEvent(QMouseEvent* e) {
+    if (m_playback) return;  // a command log is playing
     syncSize();
     m_ctrlAlone = false;
+    m_shiftAlone = false;  // Shift+click adds to a selection: not a tap
     m_rightClick = e->button() == Qt::RightButton;
     m_rightAt = e->position().toPoint();
     const IPoint pt = ipoint(e->position());
@@ -212,6 +301,7 @@ void GLView::mousePressEvent(QMouseEvent* e) {
 }
 
 void GLView::mouseReleaseEvent(QMouseEvent* e) {
+    if (m_playback) return;  // a command log is playing
     const IPoint pt = ipoint(e->position());
     if (e->button() == Qt::LeftButton && m_leftDown) {
         m_leftDown = false;
@@ -227,6 +317,7 @@ void GLView::mouseReleaseEvent(QMouseEvent* e) {
 
 // Qt replaces the second press of a double-click with this event (a release still follows).
 void GLView::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (m_playback) return;  // a command log is playing
     if (e->button() == Qt::LeftButton) {
         m_leftDown = true;
         m_lastDoubleMs = QDateTime::currentMSecsSinceEpoch();
@@ -240,6 +331,7 @@ void GLView::mouseDoubleClickEvent(QMouseEvent* e) {
 }
 
 void GLView::mouseMoveEvent(QMouseEvent* e) {
+    if (m_playback) return;  // a command log is playing
     const IPoint pt = ipoint(e->position());
     if (m_navigating && (e->buttons() & (Qt::MiddleButton | Qt::RightButton))) {
         const QPoint now = e->position().toPoint(), d = now - m_lastNav;
@@ -255,6 +347,7 @@ void GLView::mouseMoveEvent(QMouseEvent* e) {
 }
 
 void GLView::wheelEvent(QWheelEvent* e) {
+    if (m_playback) return;
     const int dy = e->angleDelta().y();
     if (dy != 0) m_view.wheel(ipoint(e->position()), float(dy));
     update();
@@ -271,6 +364,10 @@ void GLView::enterEvent(QEnterEvent* e) {
 // typed numbers go to the value box first, then Esc, then one-key tool shortcuts and the keys tools read.
 
 void GLView::keyPressEvent(QKeyEvent* e) {
+    if (m_playback) {  // a command log is playing: only Esc (stop) counts
+        if (e->key() == Qt::Key_Escape) emit stopPlaybackWanted();
+        return;
+    }
     const Qt::KeyboardModifiers m = e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier);
     const int k = e->key();
     if (k == Qt::Key_Control) {  // only a Ctrl tap on its own (not Ctrl+Z ...) reaches the tool, on release
@@ -278,6 +375,13 @@ void GLView::keyPressEvent(QKeyEvent* e) {
         return;
     }
     m_ctrlAlone = false;
+    // Shift counts only when tapped on its own, on release: Shift held to type " or a capital letter into the value
+    // box (5'6") must not turn copy mode or a direction lock on and off.
+    if (k == Qt::Key_Shift) {
+        if (!e->isAutoRepeat()) m_shiftAlone = true;
+        return;
+    }
+    m_shiftAlone = false;
     if (m & (Qt::ControlModifier | Qt::AltModifier)) {
         QOpenGLWidget::keyPressEvent(e);
         return;
@@ -310,9 +414,7 @@ void GLView::keyPressEvent(QKeyEvent* e) {
 
     if (e->isAutoRepeat()) return;  // a held key must not toggle things (axis lock, copy mode) again
 
-    if (k == Qt::Key_Shift) {
-        m_view.keyPress(Key::Shift);
-    } else if (k == Qt::Key_G && m == Qt::NoModifier) {  // Make Group (SketchUp users often bind G to it)
+    if (k == Qt::Key_G && m == Qt::NoModifier) {  // Make Group (SketchUp users often bind G to it)
         m_view.groupSelection();
     } else if (k == Qt::Key_Delete) {
         m_view.deleteSelection();

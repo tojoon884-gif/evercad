@@ -34,6 +34,7 @@ inline Vec4 snapColor(SnapKind k) {
     switch (k) {
     case SnapKind::Midpoint: return colors::kSnapMid;
     case SnapKind::Center: return colors::kSnapCenter;
+    case SnapKind::Intersection: return Vec4(1.f, 0.75f, 0.05f, 1.f);  // yellow
     case SnapKind::OnEdge: return Vec4(0.85f, 0.25f, 0.85f, 1.f);  // magenta
     case SnapKind::OnFace: return Vec4(0.55f, 0.55f, 0.6f, 1.f);  // grey
     case SnapKind::OnGuide:
@@ -47,6 +48,7 @@ inline const char* snapName(SnapKind k) {
     case SnapKind::Endpoint: return "Endpoint";
     case SnapKind::Midpoint: return "Midpoint";
     case SnapKind::Center: return "Center";
+    case SnapKind::Intersection: return "Intersection";
     case SnapKind::OnEdge: return "On edge";
     case SnapKind::OnFace: return "On face";
     case SnapKind::OnGuide: return "On guide";

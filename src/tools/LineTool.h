@@ -22,8 +22,15 @@ public:
     void cancel() override;
     void paintOverlay(Overlay& out) const override;
 
-private:
+protected:
+    // Called for each segment the user places (history already recorded). The Line tool adds the edge and any
+    // surface it closes; the Pipe and Duct tools (RunTools.h) grow their run instead.
+    virtual void addSegment(const Vec3& a, const Vec3& b);
+    // False refuses a segment before anything changes (the tool explains why in the status bar).
+    virtual bool segmentAllowed(const Vec3& /*a*/, const Vec3& /*b*/) { return true; }
+
     Vec3 applyTyped(const Vec3& end) const;
+    Vec3 onLock(const Vec3& end) const;
     void commitSegment(const Vec3& end);
     bool computeEnd(const PointerEvent& ev, Vec3& out, SnapKind& kind) const;
 
@@ -43,4 +50,8 @@ private:
     float m_typedLen = 0.f;
 
     SnapResult m_hover;  // snap preview before the first click
+    // The last mouse position: an axis key pressed without moving the mouse places the end on the axis where the
+    // pointer is (the nearest point of the axis to it), as a mouse move would.
+    PointerEvent m_lastMove;
+    bool m_hasLastMove = false;
 };

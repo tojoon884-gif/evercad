@@ -3,6 +3,7 @@
 #include "core/PushPull.h"
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <unordered_map>
 
@@ -137,6 +138,13 @@ void Document::selectInRect(const ScreenProject& project, ScreenRect r, bool cro
         float x, y;
         if (!g.hidden && project(g.p, x, y) && inBox(box, x, y)) g.selected = true;
     }
+    for (Dimension& dm : m_dimensions) {  // by its dimension line, like a finite guide
+        float x0, y0, x1, y1;
+        if (!project(dm.lineA(), x0, y0) || !project(dm.lineB(), x1, y1)) continue;
+        if (crossing ? (inBox(box, x0, y0) || inBox(box, x1, y1) || segmentTouchesBox(box, x0, y0, x1, y1))
+                     : (inBox(box, x0, y0) && inBox(box, x1, y1)))
+            dm.selected = true;
+    }
     for (size_t i = 0; i < m_edges.size(); ++i)
         if (edgeHit[i] && unitOf(m_edges[i].group) == -1) m_edges[i].selected = true;
     for (size_t i = 0; i < m_faces.size(); ++i)
@@ -233,6 +241,80 @@ void Document::addGuide(const Vec3& a, const Vec3& b, bool infinite) {
     m_guides.push_back({a, b, infinite, false});
 }
 
+int Document::addDimension(const Vec3& a, const Vec3& b, const Vec3& offset, int axis) {
+    Dimension dm;
+    dm.a = a;
+    dm.b = b;
+    dm.axis = (axis >= 0 && axis <= 2) ? axis : -1;
+    if (dm.length() < 1e-5f) return -1;
+    const Vec3 dir = dm.measureDir();
+    dm.offset = offset - dir * Vec3::dotProduct(offset, dir);
+    m_dimensions.push_back(dm);
+    return int(m_dimensions.size()) - 1;
+}
+
+void Document::selectDimension(int index, bool additive) {
+    if (index < 0 || index >= int(m_dimensions.size())) return;
+    const bool was = m_dimensions[size_t(index)].selected;
+    if (!additive) clearSelection();
+    m_dimensions[size_t(index)].selected = additive ? !was : true;
+}
+
+int Document::selectedDimensionCount() const {
+    return int(std::count_if(m_dimensions.begin(), m_dimensions.end(), [](const Dimension& d) { return d.selected; }));
+}
+
+void Document::moveDimensions(const std::function<Vec3(const Vec3&)>& map) {
+    if (m_dimensions.empty()) return;
+    std::vector<Vec3> moving;  // the points of the selection that move
+    for (const Edge& e : m_edges)
+        if (e.selected && !e.locked) moving.push_back(e.a), moving.push_back(e.b);
+    for (const Face& f : m_faces)
+        if (f.selected && !f.locked) moving.insert(moving.end(), f.verts.begin(), f.verts.end());
+    for (const GuidePoint& g : m_guidePoints)
+        if (g.selected) moving.push_back(g.p);
+    auto moves = [&](const Vec3& p) {
+        for (const Vec3& q : moving)
+            if (nearlyEqual(p, q)) return true;
+        return false;
+    };
+    for (Dimension& dm : m_dimensions) {
+        if (dm.selected) {  // the whole dimension, its offset turned with it
+            const Vec3 a = map(dm.a), b = map(dm.b), off = map(dm.lineA()) - a;
+            if (dm.axis >= 0) {  // still along a world axis after the change (a move, a quarter turn)? keep it locked
+                const Vec3 d = map(dm.a + dm.measureDir()) - a;
+                int axis = -1;
+                for (int k = 0; k < 3; ++k)
+                    if (d.length() > 1e-6f && std::fabs(d[k]) > 0.999f * d.length()) axis = k;
+                dm.axis = axis;
+            }
+            Dimension next = dm;
+            next.a = a;
+            next.b = b;
+            if (next.length() < 1e-5f) continue;
+            const Vec3 dir = next.measureDir();
+            dm.a = a;
+            dm.b = b;
+            dm.offset = off - dir * Vec3::dotProduct(off, dir);
+            continue;
+        }
+        const bool ma = moves(dm.a), mb = moves(dm.b);
+        if (!ma && !mb) continue;
+        const Vec3 a = ma ? map(dm.a) : dm.a, b = mb ? map(dm.b) : dm.b;
+        Dimension next = dm;
+        next.a = a;
+        next.b = b;
+        if (next.length() < 1e-5f) continue;  // would measure nothing: keep it where it was
+        const Vec3 dir = next.measureDir();
+        Vec3 off = (ma && mb) ? map(dm.lineA()) - a : dm.offset;
+        off = off - dir * Vec3::dotProduct(off, dir);  // stays square to the measured direction, same distance out
+        if (off.length() > 1e-6f) off = off.normalized() * dm.offset.length();
+        dm.a = a;
+        dm.b = b;
+        dm.offset = off;
+    }
+}
+
 void Document::addGuidePoint(const Vec3& p) {
     for (const GuidePoint& q : m_guidePoints)
         if (nearlyEqual(p, q.p)) return;  // already marked
@@ -267,6 +349,7 @@ void Document::eraseGuide(int index) {
 }
 
 void Document::transformSelected(const std::function<Vec3(const Vec3&)>& map, bool flipWinding) {
+    moveDimensions(map);
     for (Edge& e : m_edges)
         if (e.selected && !e.locked) {
             e.a = map(e.a);
@@ -282,6 +365,34 @@ void Document::transformSelected(const std::function<Vec3(const Vec3&)>& map, bo
     for (GuidePoint& g : m_guidePoints)
         if (g.selected) g.p = map(g.p);
     rebuildEdgeIndex();
+}
+
+bool Document::flipSelected(int axis) {
+    if (axis < 0 || axis > 2) return false;
+    float lo = std::numeric_limits<float>::max(), hi = -std::numeric_limits<float>::max();
+    auto grow = [&](const Vec3& p) {
+        lo = std::min(lo, p[axis]);
+        hi = std::max(hi, p[axis]);
+    };
+    for (const Edge& e : m_edges)
+        if (e.selected && !e.locked) grow(e.a), grow(e.b);
+    for (const Face& f : m_faces)
+        if (f.selected && !f.locked)
+            for (const Vec3& v : f.verts) grow(v);
+    for (const GuidePoint& g : m_guidePoints)
+        if (g.selected) grow(g.p);
+    for (const Dimension& d : m_dimensions)
+        if (d.selected) grow(d.a), grow(d.b), grow(d.lineA()), grow(d.lineB());
+    if (lo > hi) return false;
+    const float mirror = lo + hi;  // p' = (lo + hi) - p keeps the selection in the same box
+    transformSelected(
+        [&](const Vec3& p) {
+            Vec3 q = p;
+            q[axis] = mirror - p[axis];
+            return q;
+        },
+        /*flipWinding=*/true);
+    return true;
 }
 
 void Document::paintFace(int index, const Color& c) {
@@ -393,6 +504,10 @@ int Document::eraseSelected(bool everyEdge) {
     const size_t guidesBefore = m_guides.size();
     m_guides.erase(std::remove_if(m_guides.begin(), m_guides.end(), [](const Guide& g) { return g.selected; }), m_guides.end());
     removed += int(guidesBefore - m_guides.size());
+    const size_t dimsBefore = m_dimensions.size();
+    m_dimensions.erase(std::remove_if(m_dimensions.begin(), m_dimensions.end(), [](const Dimension& d) { return d.selected; }),
+                       m_dimensions.end());
+    removed += int(dimsBefore - m_dimensions.size());
     clearSelection();  // the outline left behind must not stay highlighted
     return removed;
 }
@@ -407,6 +522,7 @@ void Document::extrudeFace(int index, float dist) {
 void Document::clearSelection() {
     for (Guide& g : m_guides) g.selected = false;
     for (GuidePoint& g : m_guidePoints) g.selected = false;
+    for (Dimension& d : m_dimensions) d.selected = false;
     for (Edge& e : m_edges) e.selected = false;
     for (Face& f : m_faces) f.selected = false;
     m_edgesChosen = false;
@@ -602,7 +718,36 @@ int Document::expandSelection() {
 int Document::selectConnected() {
     int total = 0;
     for (int guard = 0; guard < 100000; ++guard) {
-        int added = expandSelection();
+        // Faces bounded by a selected line belong to it too: a triple-click on an edge of a box must take the box's
+        // surfaces, not only its lines (otherwise grouping, moving or turning it would leave the surfaces behind).
+        int added = 0;
+        {
+            std::vector<int> faces;
+            for (size_t j = 0; j < m_faces.size(); ++j) {
+                const Face& f = m_faces[j];
+                if (f.selected || !canPick(f)) continue;
+                bool bounded = false;
+                for (size_t k = 0; k < f.verts.size() && !bounded; ++k) {
+                    const Vec3& a = f.verts[k];
+                    const Vec3& b = f.verts[(k + 1) % f.verts.size()];
+                    for (const Edge& e : m_edges)
+                        if (e.selected && segmentsOverlap(a, b, e.a, e.b)) {
+                            bounded = true;
+                            break;
+                        }
+                }
+                if (bounded) faces.push_back(int(j));
+            }
+            for (int j : faces) {
+                Face& f = m_faces[size_t(j)];
+                f.selected = true;
+                setFaceBoundarySelected(f, true);
+            }
+            for (int j : faces)
+                if (unitOf(m_faces[size_t(j)].group) >= 0) setGroupSelected(m_faces[size_t(j)].group, true);
+            added += int(faces.size());
+        }
+        added += expandSelection();
         // loose lines (and any line) that touch a selected line at an end point
         std::vector<Vec3> ends;
         for (const Edge& e : m_edges)
@@ -624,6 +769,90 @@ int Document::selectConnected() {
         if (added == 0) break;
     }
     return total;
+}
+
+std::vector<int> Document::solidAt(int start) const {
+    if (start < 0 || start >= int(m_faces.size())) return {};
+    const int group = m_faces[size_t(start)].group;
+    if (unitOf(group) >= 0) return {};
+    std::unordered_map<detail::EdgeKey, std::vector<int>, detail::EdgeKeyHash> byEdge;
+    for (size_t i = 0; i < m_faces.size(); ++i) {
+        const Face& f = m_faces[i];
+        if (!canPick(f) || f.group != group) continue;
+        for (size_t k = 0; k < f.verts.size(); ++k) byEdge[edgeKey(f.verts[k], f.verts[(k + 1) % f.verts.size()])].push_back(int(i));
+    }
+    auto centroid = [&](const Face& f) {
+        Vec3 c(0, 0, 0);
+        for (const Vec3& v : f.verts) c += v;
+        return c * (1.f / float(f.verts.size()));
+    };
+    std::vector<char> in(m_faces.size(), 0);
+    std::vector<int> out, todo{start};
+    in[size_t(start)] = 1;
+    while (!todo.empty()) {
+        const int A = todo.back();
+        todo.pop_back();
+        out.push_back(A);
+        const Face& fa = m_faces[size_t(A)];
+        const Vec3 nA = fa.normal(), cA = centroid(fa);
+        for (size_t k = 0; k < fa.verts.size(); ++k) {
+            const Vec3& a = fa.verts[k];
+            const Vec3& b = fa.verts[(k + 1) % fa.verts.size()];
+            const Vec3 t = (b - a).normalized();
+            // In-plane direction from the edge into a face, at right angles to the edge.
+            auto into = [&](const Vec3& c) {
+                Vec3 w = c - a;
+                w = w - t * Vec3::dotProduct(w, t);
+                return w.normalized();
+            };
+            const Vec3 x = into(cA), y = -nA;  // y: into the solid
+            int best = -1;
+            float bestAng = 1e9f, bestDot = 1e9f;
+            for (int B : byEdge[edgeKey(a, b)]) {
+                if (B == A) continue;
+                const Face& fb = m_faces[size_t(B)];
+                const Vec3 d = into(centroid(fb));
+                float ang = std::atan2(Vec3::dotProduct(d, y), Vec3::dotProduct(d, x));
+                if (ang < 1e-3f) ang += 6.2831853f;  // folded back onto A's own side: the widest turn
+                // Two faces in one plane back to back (the bottom of a sheet on the top of a joist) tie: take the one
+                // whose outside faces away from A, which is this solid's own.
+                const float dn = Vec3::dotProduct(fb.normal(), x);
+                if (ang < bestAng - 1e-3f || (std::fabs(ang - bestAng) <= 1e-3f && dn < bestDot)) {
+                    best = B;
+                    bestAng = ang;
+                    bestDot = dn;
+                }
+            }
+            if (best < 0) return {};  // an open edge: not a closed solid
+            if (!in[size_t(best)]) {
+                in[size_t(best)] = 1;
+                todo.push_back(best);
+            }
+        }
+    }
+    // Closed: each edge of the shell is used by exactly two of its faces.
+    std::unordered_map<detail::EdgeKey, int, detail::EdgeKeyHash> uses;
+    for (int i : out) {
+        const auto& v = m_faces[size_t(i)].verts;
+        for (size_t k = 0; k < v.size(); ++k) ++uses[edgeKey(v[k], v[(k + 1) % v.size()])];
+    }
+    for (const auto& u : uses)
+        if (u.second != 2) return {};
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool Document::selectSolidOnly(int face) {
+    const std::vector<int> solid = solidAt(face);
+    if (solid.empty()) return false;
+    if (selectedFaceCount() <= int(solid.size())) return false;  // the solid is all that is connected anyway
+    clearSelection();
+    for (int i : solid) {
+        Face& f = m_faces[size_t(i)];
+        f.selected = true;
+        setFaceBoundarySelected(f, true);
+    }
+    return true;
 }
 
 int Document::faceContainingEdge(int index) const {
@@ -652,7 +881,154 @@ bool Document::selectionIsClosedVolume() const {
 }
 
 bool Document::hasSelection() const {
-    return selectedEdgeCount() + selectedFaceCount() + selectedGuidePointCount() + selectedGuideCount() > 0;
+    return selectedEdgeCount() + selectedFaceCount() + selectedGuidePointCount() + selectedGuideCount() +
+               selectedDimensionCount() > 0;
+}
+
+namespace {
+// The axes of a set of edges and faces (see Document::selectionAxes). `useEdge` / `useFace` pick the set.
+template <class EdgePred, class FacePred>
+bool axesOf(const std::vector<Edge>& edges, const std::vector<Face>& faces, EdgePred useEdge, FacePred useFace,
+            Vec3 axes[3]) {
+    // Group the segment directions (sign ignored) and add up the length along each.
+    struct Dir {
+        Vec3 d;
+        float len;
+    };
+    std::vector<Dir> dirs;
+    auto add = [&](const Vec3& a, const Vec3& b) {
+        const Vec3 v = b - a;
+        const float len = v.length();
+        if (len < 1e-5f) return;
+        const Vec3 d = v / len;
+        for (Dir& g : dirs)
+            if (std::fabs(Vec3::dotProduct(g.d, d)) > 0.9999f) {
+                g.len += len;
+                return;
+            }
+        dirs.push_back({d, len});
+    };
+    for (const Edge& e : edges)
+        if (useEdge(e)) add(e.a, e.b);
+    for (const Face& f : faces)
+        if (useFace(f))
+            for (size_t i = 0; i < f.verts.size(); ++i) add(f.verts[i], f.verts[(i + 1) % f.verts.size()]);
+    if (dirs.empty()) return false;
+
+    std::sort(dirs.begin(), dirs.end(), [](const Dir& x, const Dir& y) { return x.len > y.len; });
+    const Vec3 a = dirs[0].d;
+    Vec3 b;
+    bool found = false;
+    for (size_t i = 1; i < dirs.size() && !found; ++i)
+        if (std::fabs(Vec3::dotProduct(a, dirs[i].d)) < 0.01f) {
+            // Make it exactly square to `a` so the frame is orthonormal.
+            b = (dirs[i].d - a * Vec3::dotProduct(a, dirs[i].d)).normalized();
+            found = true;
+        }
+    if (!found) {
+        // A single straight line, or no square corner among the edges: try a face normal square to `a`.
+        for (const Face& f : faces)
+            if (useFace(f)) {
+                const Vec3 n = f.normal();
+                if (std::fabs(Vec3::dotProduct(a, n)) < 0.01f) {
+                    b = (n - a * Vec3::dotProduct(a, n)).normalized();
+                    found = true;
+                    break;
+                }
+            }
+    }
+    if (!found) return false;
+    const Vec3 frame[3] = {a, b, Vec3::crossProduct(a, b).normalized()};
+
+    // Name them after the world axes they lie closest to: the assignment with the best total match.
+    static const int perms[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    int best = 0;
+    float bestScore = -1.f;
+    for (int p = 0; p < 6; ++p) {
+        float score = 0.f;
+        for (int i = 0; i < 3; ++i) score += std::fabs(frame[i][perms[p][i]]);
+        if (score > bestScore) {
+            bestScore = score;
+            best = p;
+        }
+    }
+    bool isWorld = true;
+    for (int i = 0; i < 3; ++i) {
+        const int w = perms[best][i];
+        axes[w] = frame[i][w] < 0.f ? -frame[i] : frame[i];
+        if (std::fabs(axes[w][w]) < 0.9999f) isWorld = false;
+    }
+    return !isWorld;
+}
+}  // namespace
+
+bool Document::selectionAxes(Vec3 axes[3]) const {
+    return axesOf(m_edges, m_faces, [](const Edge& e) { return e.selected; }, [](const Face& f) { return f.selected; },
+                  axes);
+}
+
+namespace {
+// The box of a set of edges and faces along the set's own axes (axesOf), or the world axes unless the turned box is
+// clearly tighter. lo / hi are in the axes' coordinates. False if the set is empty.
+template <class EdgePred, class FacePred>
+bool orientedBox(const std::vector<Edge>& edges, const std::vector<Face>& faces, EdgePred useEdge, FacePred useFace,
+                 Vec3 axes[3], Vec3& lo, Vec3& hi) {
+    // Extent along three axes; returns the volume (thin sides count as 1 mm so flat sets compare), or -1 if empty.
+    auto extent = [&](const Vec3 ax[3], Vec3& l, Vec3& h) {
+        bool any = false;
+        auto grow = [&](const Vec3& p) {
+            const Vec3 q(Vec3::dotProduct(p, ax[0]), Vec3::dotProduct(p, ax[1]), Vec3::dotProduct(p, ax[2]));
+            if (!any) {
+                l = h = q;
+                any = true;
+                return;
+            }
+            l = Vec3(std::min(l.x(), q.x()), std::min(l.y(), q.y()), std::min(l.z(), q.z()));
+            h = Vec3(std::max(h.x(), q.x()), std::max(h.y(), q.y()), std::max(h.z(), q.z()));
+        };
+        for (const Edge& e : edges)
+            if (useEdge(e)) grow(e.a), grow(e.b);
+        for (const Face& f : faces)
+            if (useFace(f))
+                for (const Vec3& v : f.verts) grow(v);
+        if (!any) return -1.f;
+        const Vec3 d = h - l;
+        return (d.x() + 1e-3f) * (d.y() + 1e-3f) * (d.z() + 1e-3f);
+    };
+
+    axes[0] = Vec3(1, 0, 0);
+    axes[1] = Vec3(0, 1, 0);
+    axes[2] = Vec3(0, 0, 1);
+    const float worldVolume = extent(axes, lo, hi);
+    if (worldVolume < 0.f) return false;
+    Vec3 local[3], llo, lhi;
+    if (!axesOf(edges, faces, useEdge, useFace, local)) return true;
+    // Only when it fits clearly tighter: a group square to the world (a house with a sloped roof in it) keeps
+    // its usual box.
+    if (extent(local, llo, lhi) < worldVolume * 0.9f) {
+        for (int i = 0; i < 3; ++i) axes[i] = local[i];
+        lo = llo;
+        hi = lhi;
+    }
+    return true;
+}
+}  // namespace
+
+void Document::groupBox(int group, Vec3 axes[3], Vec3& lo, Vec3& hi) const {
+    auto inside = [&](int g) {
+        for (int guard = 0; g >= 0 && guard < 10000; ++guard) {
+            if (g == group) return true;
+            g = groupParent(g);
+        }
+        return false;
+    };
+    orientedBox(m_edges, m_faces, [&](const Edge& e) { return inside(e.group); },
+                [&](const Face& f) { return inside(f.group); }, axes, lo, hi);
+}
+
+bool Document::selectionBox(Vec3 axes[3], Vec3& lo, Vec3& hi) const {
+    return orientedBox(m_edges, m_faces, [](const Edge& e) { return e.selected; },
+                       [](const Face& f) { return f.selected; }, axes, lo, hi);
 }
 
 int Document::selectedEdgeCount() const {
@@ -664,6 +1040,7 @@ int Document::selectedFaceCount() const {
 }
 
 void Document::translateSelected(const Vec3& d) {
+    moveDimensions([&](const Vec3& p) { return p + d; });
     for (Edge& e : m_edges)
         if (e.selected && !e.locked) {
             e.a += d;
@@ -727,6 +1104,16 @@ void Document::duplicateSelected(const Vec3& d) {
                 if (nearlyEqual(q.p, g.p + d)) q.selected = true;
         }
 
+    const size_t dimCount = m_dimensions.size();  // selected dimensions are copied too; the copies end up selected
+    for (size_t i = 0; i < dimCount; ++i) {
+        if (!m_dimensions[i].selected) continue;
+        Dimension c = m_dimensions[i];
+        c.a += d;
+        c.b += d;
+        m_dimensions[i].selected = false;
+        m_dimensions.push_back(c);
+    }
+
     for (const Edge& e : oldEdges) {  // edges first, so painted lines keep their color
         if (!e.selected) continue;
         OptPoint c = e.center;
@@ -763,6 +1150,7 @@ void Document::rotateSelected(const Vec3& pivot, const Vec3& axis, float degrees
     if (axis.lengthSquared() < 1e-12f) return;
     const Vec3 n = axis.normalized();
     const float rad = degrees * 0.01745329251994329577f;
+    moveDimensions([&](const Vec3& p) { return rotatePoint(p, pivot, n, rad); });
 
     for (Edge& e : m_edges)
         if (e.selected && !e.locked) {
@@ -862,7 +1250,57 @@ void Document::eraseGroup(int id) {
                   m_edges.end());
     m_faces.erase(std::remove_if(m_faces.begin(), m_faces.end(), [&](const Face& f) { return inTree(f.group); }),
                   m_faces.end());
+    forgetGroups(inTree);
     rebuildEdgeIndex();
+}
+
+void Document::eraseGroupTree(int id) {
+    if (id < 0) return;
+    auto inTree = [&](int g) {
+        for (int depth = 0; g >= 0 && depth < 1000; ++depth) {
+            if (g == id) return true;
+            g = groupParent(g);
+        }
+        return false;
+    };
+    m_edges.erase(std::remove_if(m_edges.begin(), m_edges.end(), [&](const Edge& e) { return inTree(e.group); }),
+                  m_edges.end());
+    m_faces.erase(std::remove_if(m_faces.begin(), m_faces.end(), [&](const Face& f) { return inTree(f.group); }),
+                  m_faces.end());
+    forgetGroups(inTree);
+    rebuildEdgeIndex();
+}
+
+// The erased groups' own records (name, layer, parent, lock, see-through), or the Outliner and the saved file would
+// keep them. `gone` may walk the parents, so those go last.
+void Document::forgetGroups(const std::function<bool(int)>& gone) {
+    std::vector<int> ids;
+    for (const auto& [g, name] : m_groupName)
+        if (gone(g)) ids.push_back(g);
+    for (const auto& [g, parent] : m_groupParent)
+        if (gone(g)) ids.push_back(g);
+    for (const auto& [g, layer] : m_groupLayer)
+        if (gone(g)) ids.push_back(g);
+    for (int g : m_locked)
+        if (gone(g)) ids.push_back(g);
+    for (int g : m_seeThrough)
+        if (gone(g)) ids.push_back(g);
+    if (gone(m_context)) m_context = -1;
+    for (int g : ids) {
+        m_groupName.erase(g);
+        m_groupLayer.erase(g);
+        m_locked.erase(g);
+        m_seeThrough.erase(g);
+    }
+    for (int g : ids) m_groupParent.erase(g);
+}
+
+bool Document::setGroupLayer(int group, int id) {
+    if (group < 0 || !layer(id)) return false;
+    if (id == 0) m_groupLayer.erase(group);
+    else m_groupLayer[group] = id;
+    refreshFlags();
+    return true;
 }
 
 void Document::clear() {
@@ -871,6 +1309,7 @@ void Document::clear() {
     m_edgeKeys.clear();
     m_guides.clear();
     m_guidePoints.clear();
+    m_dimensions.clear();
     m_nextGroup = 0;
     m_groupParent.clear();
     m_layers.assign(1, Layer{0, "Layer 0", true});
@@ -878,6 +1317,7 @@ void Document::clear() {
     m_groupLayer.clear();
     m_context = -1;
     m_locked.clear();
+    m_seeThrough.clear();
     m_groupName.clear();
 }
 
@@ -1078,6 +1518,7 @@ int Document::insertDocument(const Document& part, const Vec3& offset, int quart
         const std::string n = part.groupName(g);
         if (!n.empty()) m_groupName[id] = n;
         if (part.m_locked.count(g)) m_locked.insert(id);
+        if (part.m_seeThrough.count(g)) m_seeThrough.insert(id);
     }
     for (const Edge& e : part.m_edges) {
         Edge n = e;
@@ -1132,6 +1573,8 @@ Document Document::copySelection(const Vec3& shift) const {
     out.m_groupName = m_groupName;
     for (int g : m_locked)
         if (!inContextChain(g)) out.m_locked.insert(g);
+    for (int g : m_seeThrough)
+        if (!inContextChain(g)) out.m_seeThrough.insert(g);
     out.m_layers = m_layers;
     out.m_nextLayer = m_nextLayer;
     out.m_groupLayer = m_groupLayer;
@@ -1312,10 +1755,12 @@ void Document::refreshFlags() {
     for (Edge& e : m_edges) {
         e.faded = m_context >= 0 && unitOf(e.group) == -2;
         e.locked = !m_locked.empty() && isLocked(e.group);
+        e.seeThrough = !m_seeThrough.empty() && isSeeThrough(e.group);
     }
     for (Face& f : m_faces) {
         f.faded = m_context >= 0 && unitOf(f.group) == -2;
         f.locked = !m_locked.empty() && isLocked(f.group);
+        f.seeThrough = !m_seeThrough.empty() && isSeeThrough(f.group);
     }
     std::unordered_set<int> hiddenLayers;
     for (const Layer& l : m_layers)
@@ -1488,6 +1933,35 @@ int Document::setSelectionLocked(bool lock) {
     return n;
 }
 
+bool Document::isSeeThrough(int group) const {
+    for (int guard = 0; group >= 0 && guard < 10000; ++guard) {
+        if (m_seeThrough.count(group)) return true;
+        group = groupParent(group);
+    }
+    return false;
+}
+
+int Document::setSelectionSeeThrough(bool on) {
+    int n = 0;
+    for (int g : selectedGroups())
+        if (on ? m_seeThrough.insert(g).second : m_seeThrough.erase(g) > 0) ++n;
+    if (n > 0) refreshFlags();
+    return n;
+}
+
+bool Document::selectionAllSeeThrough() const {
+    const std::vector<int> groups = selectedGroups();
+    if (groups.empty()) return false;
+    for (int g : groups)
+        if (!m_seeThrough.count(g)) return false;
+    return true;
+}
+
+void Document::restoreSeeThrough(std::unordered_set<int> groups) {
+    m_seeThrough = std::move(groups);
+    refreshFlags();
+}
+
 bool Document::selectionHasLocked() const {
     for (const Edge& e : m_edges)
         if (e.selected && e.locked) return true;
@@ -1559,6 +2033,7 @@ int Document::pasteDocument(const Document& clip, const Vec3& offset) {
         const std::string n = clip.groupName(g);
         if (!n.empty()) m_groupName[id] = n;
         if (clip.m_locked.count(g)) m_locked.insert(id);
+        if (clip.m_seeThrough.count(g)) m_seeThrough.insert(id);
     }
     copyLayersFrom(clip, ids);
     int n = 0;

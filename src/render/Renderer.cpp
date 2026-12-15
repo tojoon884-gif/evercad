@@ -74,6 +74,7 @@ void main() { outColor = uColor; }
 )";
 
 const Vec4 kFaceColor{0.86f, 0.82f, 0.74f, 1.f};
+constexpr float kSeeThroughOpacity = 0.4f;  // faces of a see-through group (right-click > See Through)
 const Vec4 kEdgeColor{0.10f, 0.10f, 0.10f, 1.f};
 
 Vec4 toVec4(const Color& c) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, 1.f}; }
@@ -323,15 +324,31 @@ void Renderer::render(const Document& doc, const Overlay& overlay, const Mat4& m
     }
     glBindVertexArray(m_faceVao);
     m_prog.set("uLit", 1);
-    size_t r = 0;
-    for (int lv = 0; lv <= maxLevel; ++lv) {
-        const float back = float(maxLevel - lv);  // the outermost (level 0) face is pushed back the most
-        glPolygonOffset(1.0f + back, 1.0f + 4.0f * back);
-        for (; r < m_cache.faces.size() && m_cache.faces[r].level == lv; ++r) {
-            Vec4 c = m_cache.faces[r].color;
-            c.setW(surfaceOpacity);
-            m_prog.set("uColor", c);
-            glDrawArrays(GL_TRIANGLES, m_cache.faces[r].first, m_cache.faces[r].count);
+    // Two passes: solid faces, then the faces of see-through groups (Document::isSeeThrough) blended at half
+    // opacity on top without writing depth, so what lies behind or inside them still shows.
+    auto drawFaces = [&](bool groupSeeThrough, float opacity) {
+        size_t r = 0;
+        for (int lv = 0; lv <= maxLevel; ++lv) {
+            const float back = float(maxLevel - lv);  // the outermost (level 0) face is pushed back the most
+            glPolygonOffset(1.0f + back, 1.0f + 4.0f * back);
+            for (; r < m_cache.faces.size() && m_cache.faces[r].level == lv; ++r) {
+                if (m_cache.faces[r].seeThrough != groupSeeThrough) continue;
+                Vec4 c = m_cache.faces[r].color;
+                c.setW(opacity);
+                m_prog.set("uColor", c);
+                glDrawArrays(GL_TRIANGLES, m_cache.faces[r].first, m_cache.faces[r].count);
+            }
+        }
+    };
+    drawFaces(false, surfaceOpacity);
+    if (m_cache.anySeeThrough) {
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glDepthMask(GL_FALSE);
+        drawFaces(true, kSeeThroughOpacity * surfaceOpacity);
+        if (!seeThrough) {
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
         }
     }
     glBindVertexArray(m_vao);
@@ -392,6 +409,45 @@ void Renderer::render(const Document& doc, const Overlay& overlay, const Mat4& m
         if (!gs.empty()) draw(GL_POINTS, gs, colors::kSelect, false);
     }
 
+    // Dimensions: extension lines from the measured points out past the dimension line, the dimension line, and an
+    // architectural tick (a short 45 degree stroke) at each end. Drawn over the model, so they never hide in a wall;
+    // the text is painted by the UI (View::dimensionLabels).
+    if (!doc.dimensions().empty()) {
+        std::vector<Vec3> plain, sel;
+        for (const Dimension& dm : doc.dimensions()) {
+            std::vector<Vec3>& out = dm.selected ? sel : plain;
+            const float len = dm.length();
+            if (len < 1e-6f) continue;
+            const Vec3 dir = (dm.lineB() - dm.lineA()) / len;
+            const float tick = std::clamp(len * 0.03f, 0.01f, 0.12f);
+            const float off = dm.offset.length();
+            const Vec3 out1 = off > 1e-6f ? dm.offset / off : Vec3(0, 0, 0);
+            // Extension lines from each measured point to its end of the dimension line, starting a little off the
+            // point and running a little past the line. (Along one axis, b's extension line need not be parallel to
+            // a's.)
+            for (const auto& [p, e] : {std::pair<Vec3, Vec3>{dm.a, dm.lineA()}, std::pair<Vec3, Vec3>{dm.b, dm.lineB()}}) {
+                const float el = (e - p).length();
+                if (el < 1e-6f) continue;
+                const Vec3 u = (e - p) / el;
+                const float gap = std::min(tick * 0.5f, el * 0.2f);
+                out.push_back(p + u * gap);
+                out.push_back(e + u * tick);
+            }
+            out.push_back(dm.lineA());
+            out.push_back(dm.lineB());
+            const Vec3 slash = off > 1e-6f ? (dir + out1).normalized() * (tick * 0.7f) : Vec3(0, 0, 0);
+            if (off > 1e-6f)
+                for (const Vec3& e : {dm.lineA(), dm.lineB()}) {
+                    out.push_back(e - slash);
+                    out.push_back(e + slash);
+                }
+        }
+        glDisable(GL_DEPTH_TEST);
+        drawThickLines(plain, Vec4(0.12f, 0.12f, 0.14f, 1.f), 1.5f, mvp);
+        drawThickLines(sel, colors::kSelect, 2.f, mvp);
+        glEnable(GL_DEPTH_TEST);
+    }
+
     // Selected edges: plain blue lines, a little wider than normal edges (SketchUp style, no casing).
     drawThickLines(m_cache.selected, kSelectEdgeColor, 2.f, mvp);
 
@@ -442,7 +498,7 @@ std::uint64_t Renderer::fingerprint(const Document& doc) {
     auto mixColor = [&](const Color& c) { mix(c.set ? (0x1000000u | c.key()) : 0u); };
     mix(std::uint32_t(doc.faces().size()));
     for (const Face& f : doc.faces()) {
-        mix(std::uint32_t(f.verts.size()) | (f.selected ? 0x10000u : 0u) | (f.invisible() ? 0x20000u : 0u) | (f.faded ? 0x40000u : 0u));
+        mix(std::uint32_t(f.verts.size()) | (f.selected ? 0x10000u : 0u) | (f.invisible() ? 0x20000u : 0u) | (f.faded ? 0x40000u : 0u) | (f.seeThrough ? 0x80000u : 0u));
         mixColor(f.color);
         for (const Vec3& v : f.verts) mixVec(v);
     }
@@ -471,9 +527,11 @@ void Renderer::rebuildCache(const Document& doc, std::uint64_t key) {
         m_cache.maxLevel = std::max(m_cache.maxLevel, lv);
         Vec4 shown = f.color.set ? toVec4(f.color) : kFaceColor;
         if (f.faded) shown = shown * 0.30f + kFadeTo * 0.70f;  // outside the group being edited
-        const std::uint64_t ck = (std::uint64_t(f.color.set ? f.color.key() : 0xFFFFFFu) << 1) | (f.faded ? 1u : 0u);
+        const std::uint64_t ck = (std::uint64_t(f.color.set ? f.color.key() : 0xFFFFFFu) << 2) | (f.faded ? 1u : 0u) |
+                                 (f.seeThrough ? 2u : 0u);
         auto& g = faceGroups[{lv, ck}];
         g.first = shown;
+        m_cache.anySeeThrough = m_cache.anySeeThrough || f.seeThrough;
         const Vec3 n = f.normal();
         for (size_t k = 1; k + 1 < f.verts.size(); ++k) {
             push(g.second, f.verts[0], n);
@@ -483,7 +541,7 @@ void Renderer::rebuildCache(const Document& doc, std::uint64_t key) {
     }
     std::vector<float> all;
     for (const auto& [k, g] : faceGroups) {
-        m_cache.faces.push_back({g.first, GLint(all.size() / 6), GLsizei(g.second.size() / 6), k.first});
+        m_cache.faces.push_back({g.first, GLint(all.size() / 6), GLsizei(g.second.size() / 6), k.first, (k.second & 2u) != 0});
         all.insert(all.end(), g.second.begin(), g.second.end());
     }
     glBindBuffer(GL_ARRAY_BUFFER, m_faceVbo);

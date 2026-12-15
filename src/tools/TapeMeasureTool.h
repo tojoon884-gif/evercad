@@ -11,6 +11,7 @@
 //     along the cursor's direction (X/Y/Z lock the direction to an axis);
 //   * a second click on the start point, or on the same edge the start lies on, or typing 0, marks the point
 //     alone, with no dashed line.
+// Tap Shift while measuring to freeze the current direction; tap it again to release it.
 // Ctrl (pressed and released on its own) switches guide mode off and on; with it off the tool only measures.
 // The measurement (line, length, dx/dy/dz in the status bar) stays on screen until the next click or Esc.
 class TapeMeasureTool : public Tool {
@@ -43,6 +44,8 @@ private:
     SnapKind m_kindA = SnapKind::None;
     SnapKind m_kindB = SnapKind::None;
     int m_axis = -1;          // X/Y/Z lock while measuring
+    bool m_dirLocked = false; // Shift tap freezes the current direction
+    Vec3 m_lockDir;
     bool m_hasTyped = false;
     float m_typedLen = 0.f;
 

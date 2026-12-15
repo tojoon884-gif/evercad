@@ -21,9 +21,16 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setApplicationName("EverCad");
     MainWindow win;
-    win.show();
     const QStringList args = QApplication::arguments();
-    if (args.size() > 1) win.loadFile(args[1].toStdString());
+    if (args.size() > 2 && args[1] == "--play") win.showMaximized();  // a demo fills the screen
+    else win.show();
+    // --play LOG plays a command log in the window once it is up (Help > Play Command Log).
+    if (args.size() > 2 && args[1] == "--play") {
+        const std::string log = args[2].toStdString();
+        QTimer::singleShot(1500, &win, [&win, log] { win.playLog(log); });
+    } else if (args.size() > 1) {
+        win.loadFile(args[1].toStdString());
+    }
     // Test hook: EVERCAD_SCREENSHOT=out.png saves a picture of the window shortly after start and quits.
     const QString shot = qEnvironmentVariable("EVERCAD_SCREENSHOT");
     if (!shot.isEmpty())

@@ -50,6 +50,11 @@ public:
     // `source` (the part's file) only goes into the command log.
     void startPlacing(Document part, const std::string& name, const std::string& source);
     const std::string& toolId() const { return m_toolId; }
+    // Stair Design: the settings the dialog edits (also the Stair tool's width and maximum riser), and placing a
+    // designed stair with the Place tool (Left / Right turn it). Logged "stairplace SHAPE LEFT RISE WIDTH MAXRISER
+    // TREAD FIRSTRISERS GAP". False (with a message) when the design cannot be built.
+    StairSettings& stairSettings() { return m_ctx.stairs; }
+    bool placeStair(const StairDesign& d);
 
     Document& document() { return m_doc; }
     const Document& document() const { return m_doc; }
@@ -87,6 +92,10 @@ public:
     bool editGroup(int group);             // enters any group (the Outliner); logged "edit ID"
     void closeGroup();                     // one level up; logged "cmd closegroup"
     void lockSelection(bool lock);         // logged "cmd lock" / "cmd unlock"
+    void seeThroughSelection(bool on);     // half-transparent groups; logged "cmd seethrough" / "cmd solid"
+    // Flip Along red (0), green (1) or blue (2): mirrors the selection in place (Document::flipSelected).
+    // Logged "cmd flipred" / "cmd flipgreen" / "cmd flipblue".
+    void flipSelection(int axis);
     bool setGroupName(int group, const std::string& name);  // logged "groupname ID NAME"
     void selectGroupInOutliner(int group); // opens its parent if needed, then selects it; logged "outline ID"
     void mouseTripleClick(IPoint p, Modifiers m);  // logged "tpl X Y MODS"
@@ -102,6 +111,10 @@ public:
     void zoomExtents();
     const Camera& camera() const { return m_camera; }
     void setStandardView(Camera::StdView v);
+    // Writes the view's size and the whole camera to the command log (after File > New, so a log copied from its
+    // "new" line replays on its own). setCameraState is what the log's "camera" line replays.
+    void logViewState();
+    void setCameraState(const Quat& rotation, const Vec3& target, float distance, bool ortho);
     void setParallelProjection(bool on);
     bool parallelProjection() const { return m_camera.ortho(); }
     void setGridVisible(bool on) { m_gridVisible = on; }
@@ -160,6 +173,14 @@ public:
         std::string text;
     };
     std::vector<ScreenLabel> screenLabels() const;  // tool labels (angles, lengths) of the last render()
+    // The text of every dimension, centered on its dimension line's middle (x, y), in the current unit.
+    struct DimensionLabel {
+        float x, y;
+        float angle;  // degrees, the dimension line's slant on screen, kept between -90 and 90 so text reads upright
+        std::string text;
+        bool selected;
+    };
+    std::vector<DimensionLabel> dimensionLabels() const;
     // The selection rectangle while dragging one: false if none. crossing = right-to-left (touched counts).
     bool selectionBox(IPoint& a, IPoint& b, bool& crossing) const;
     // Scale bar: a "nice" length of the current unit about 110 px long. False if the scale is undefined.

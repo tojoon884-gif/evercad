@@ -13,6 +13,8 @@
 //   F n group color cflag cx cy cz x y z ...           a face with n corners
 //   G ax ay az bx by bz infinite       a guide line
 //   P x y z                            a guide point
+//   D ax ay az bx by bz ox oy oz [k]   a dimension from a to b, its line moved out by o (older programs skip it);
+//                                      k = 0/1/2: it measures only the x/y/z part of a-b (absent: the straight distance)
 //   layers <nextId>                    layer bookkeeping (absent in files without layers)
 //   L id visible name...               a layer other than Layer 0 (name = rest of the line)
 //   gl group layer                     a group's layer (groups not listed are on Layer 0)

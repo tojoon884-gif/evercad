@@ -1,6 +1,8 @@
 #include "qt/MainWindow.h"
+#include "qt/StairDialog.h"
 
 #include "app/Manual.h"
+#include "app/Replay.h"
 #include "app/Platform.h"
 #include "core/Units.h"
 #include "io/ImageIO.h"
@@ -22,6 +24,8 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDate>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDragEnterEvent>
@@ -37,6 +41,8 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
+#include <QTextDocument>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -58,6 +64,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -108,7 +115,16 @@ MainWindow::MainWindow() {
     row->addWidget(m_gl, 1);
     buildStatusBar();
 
-    m_library = new LibraryPanel([this](const Document& part) { return partThumbnail(part); });
+    // The Library lives in a window of its own (Library menu > Open Library, F9), not in the tray.
+    m_libraryWindow = new QDialog(this, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+    m_libraryWindow->setWindowTitle("Library");
+    m_library = new LibraryPanel([this](const Document& part) { return partThumbnail(part); }, m_libraryWindow);
+    {
+        auto* lay = new QVBoxLayout(m_libraryWindow);
+        lay->setContentsMargins(0, 0, 0, 0);
+        lay->addWidget(m_library);
+        m_libraryWindow->resize(860, 640);
+    }
     connect(m_library, &LibraryPanel::partChosen, this, &MainWindow::placePart);
     connect(m_library, &LibraryPanel::addSelectionRequested, this, &MainWindow::addSelectionToLibrary);
     connect(m_gl, &GLView::glReady, this, [this] { QTimer::singleShot(0, this, [this] { m_library->refresh(); }); });
@@ -130,7 +146,6 @@ MainWindow::MainWindow() {
     m_tray->addSection("Entity Info", m_entityInfo, /*grows=*/false, startOpen("Entity Info"));
     m_tray->addSection("Layers", m_layers, /*grows=*/false, startOpen("Layers"));
     m_tray->addSection("Outliner", m_outliner, /*grows=*/false, startOpen("Outliner"));
-    m_tray->addSection("Library", m_library, /*grows=*/true, startOpen("Library"));
     m_tray->addSection("Paint Color", m_colorPanel, /*grows=*/false, startOpen("Paint Color"));
     addDockWidget(Qt::RightDockWidgetArea, m_tray);
     m_tray->setVisible(m_settings.trayShown);
@@ -145,7 +160,7 @@ MainWindow::MainWindow() {
         tray->setText("Default &Tray");
         tray->setShortcut(QKeySequence("F7"));
         viewMenu->addAction(tray);
-        for (const auto& [title, key] : {std::pair<QString, const char*>{"Entity Info", "F5"}, {"Layers", "F6"}, {"Outliner", "F4"}, {"Library", "F9"}, {"Paint Color", "F8"}}) {
+        for (const auto& [title, key] : {std::pair<QString, const char*>{"Entity Info", "F5"}, {"Layers", "F6"}, {"Outliner", "F4"}, {"Paint Color", "F8"}}) {
             QAction* a = viewMenu->addAction(title == "Entity Info" || title == "Outliner" ? title : title + " Panel");
             a->setShortcut(QKeySequence(key));
             const QString t = title;
@@ -306,6 +321,27 @@ void MainWindow::showContextMenu(QPoint pos, QPoint global) {
     if (unlocked) item("Explode", true, [this] { m_view.ungroupSelection(); });
     if (unlocked) item("Lock", true, [this] { m_view.lockSelection(true); });
     if (locked) item("Unlock", true, [this] { m_view.lockSelection(false); });
+    if (any) {
+        QMenu* flip = menu.addMenu("Flip Along");  // SketchUp's mirror: in place, across the selection's middle
+        const char* axes[] = {"Red Direction", "Green Direction", "Blue Direction"};
+        for (int axis = 0; axis < 3; ++axis)
+            connect(flip->addAction(axes[axis]), &QAction::triggered, this, [this, axis] {
+                m_view.flipSelection(axis);
+                refresh();
+                m_gl->setFocus();
+            });
+    }
+    if (!groups.empty()) {
+        QAction* a = menu.addAction("See Through");  // half transparent; a check mark while every selected group is
+        a->setCheckable(true);
+        a->setChecked(doc.selectionAllSeeThrough());
+        const bool on = !doc.selectionAllSeeThrough();
+        connect(a, &QAction::triggered, this, [this, on] {
+            m_view.seeThroughSelection(on);
+            refresh();
+            m_gl->setFocus();
+        });
+    }
     if (!menu.isEmpty()) menu.addSeparator();
     if (any) {
         item("Cut", !locked, [this] { m_view.cutSelection(); });
@@ -358,7 +394,25 @@ void MainWindow::placePart(const QString& path) {
     }
     m_view.startPlacing(std::move(part), textutil::pathFromUtf8(ss(path)).stem().u8string(), ss(path));
     refresh();
+    activateWindow();  // the click came from the Library window: hand the keys (arrows, Esc) to the 3D view
     m_gl->setFocus();
+}
+
+void MainWindow::showLibrary(const QString& category) {
+    if (!m_libraryWindow->isVisible()) {
+        // First time: next to the right edge of the main window.
+        static bool placed = false;
+        if (!placed) {
+            placed = true;
+            const QRect g = geometry();
+            m_libraryWindow->move(std::max(g.left(), g.right() - m_libraryWindow->width() - 40), g.top() + 90);
+        }
+        m_library->refresh();
+    }
+    if (!category.isEmpty()) m_library->setCategory(category);
+    m_libraryWindow->show();
+    m_libraryWindow->raise();
+    m_libraryWindow->activateWindow();
 }
 
 void MainWindow::addSelectionToLibrary() {
@@ -498,6 +552,13 @@ void MainWindow::buildMenus() {
     add(edit, "Close Grou&p\tEsc", {}, [this] { m_view.closeGroup(); });
     add(edit, "&Lock", {}, [this] { m_view.lockSelection(true); });
     add(edit, "Unloc&k", {}, [this] { m_view.lockSelection(false); });
+    add(edit, "See &Through", {}, [this] { m_view.seeThroughSelection(!m_view.document().selectionAllSeeThrough()); });
+    {
+        QMenu* flip = edit->addMenu("&Flip Along");
+        add(flip, "&Red Direction", {}, [this] { m_view.flipSelection(0); });
+        add(flip, "&Green Direction", {}, [this] { m_view.flipSelection(1); });
+        add(flip, "&Blue Direction", {}, [this] { m_view.flipSelection(2); });
+    }
     add(edit, "&Delete\tDel", {}, [this] { m_view.deleteSelection(); });
     add(edit, "&Hide", {}, [this] { m_view.hideSelection(); });
     add(edit, "Unhide A&ll\tShift+H", {}, [this] { m_view.showAllHidden(); });
@@ -505,7 +566,14 @@ void MainWindow::buildMenus() {
     add(edit, "Delete All G&uides", {}, [this] { m_view.deleteAllGuides(); });
     add(edit, "Select N&one", QKeySequence("Ctrl+Shift+A"), [this] { m_view.selectNone(); });
 
-    for (const std::string& name : menuNames) toolItems(menuBar()->addMenu(qs(name)), name);
+    for (const std::string& name : menuNames) {
+        QMenu* menu = menuBar()->addMenu(qs(name));
+        toolItems(menu, name);
+        if (name == "Tools") {
+            menu->addSeparator();
+            add(menu, "Stair &Design...", {}, [this] { showStairDesign(); });
+        }
+    }
 
     QMenu* view = menuBar()->addMenu("&View");
     view->setObjectName("viewMenu");
@@ -549,11 +617,44 @@ void MainWindow::buildMenus() {
     });
     add(view, "&Opaque Surfaces", {}, [slider] { slider->setValue(0); });
 
+    // Library: opens the Library window, on one category or on its search box.
+    QMenu* lib = menuBar()->addMenu("&Library");
+    add(lib, "&Open Library...", QKeySequence("F9"), [this] {
+        if (m_libraryWindow->isVisible() && m_libraryWindow->isActiveWindow()) m_libraryWindow->hide();
+        else showLibrary();
+    });
+    add(lib, "&Search Parts...", QKeySequence("Ctrl+L"), [this] {
+        showLibrary();
+        m_library->focusSearch();
+    });
+    QMenu* cats = lib->addMenu("&Categories");
+    connect(cats, &QMenu::aboutToShow, this, [this, cats] {  // the folders can change, so list them each time
+        cats->clear();
+        const std::vector<std::string> names = m_library->categories();
+        if (names.empty()) cats->addAction("(no library parts found)")->setEnabled(false);
+        for (const std::string& n : names) {
+            const QString name = qs(n);
+            connect(cats->addAction(name), &QAction::triggered, this, [this, name] { showLibrary(name); });
+        }
+    });
+    lib->addSeparator();
+    add(lib, "&Add Selection to Library...", {}, [this] { addSelectionToLibrary(); });
+    add(lib, "Open &My Library Folder", {}, [] {
+        std::error_code ec;
+        std::filesystem::create_directories(textutil::pathFromUtf8(LibraryPanel::userRoot()), ec);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(qs(LibraryPanel::userRoot())));
+    });
+
     QMenu* help = menuBar()->addMenu("&Help");
     add(help, "User &Manual", QKeySequence("F1"), [this] { showManual(); });
     add(help, "&Command Log", QKeySequence("F12"), [this] {
         if (m_logDialog && m_logDialog->isVisible()) m_logDialog->hide();
         else showCommandLog();
+    });
+    add(help, "&Play Command Log...", {}, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, "Play Command Log", QString::fromStdString(browseDir()),
+                                                          "Command logs (*.log *.txt);;All files (*)");
+        if (!path.isEmpty()) playLog(path.toStdString());
     });
     help->addSeparator();
     add(help, "&About EverCad", {}, [this] {
@@ -660,6 +761,9 @@ void MainWindow::buildToolPanel() {
     Grid draw = group("Draw");
     for (const char* id : {"line", "arc", "rectangle", "circle"}) tool(draw, id);
 
+    Grid runs = group("Pipe && Duct");  // && shows one & in a group box title
+    for (const char* id : {"pipe", "duct"}) tool(runs, id);
+
     Grid edit = group("Edit");
     for (const char* id : {"move", "pushpull", "rotate", "followme", "scale", "offset"}) tool(edit, id);
 
@@ -692,11 +796,12 @@ void MainWindow::buildStatusBar() {
     m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);  // long text is cut, not widening the window
     m_valueLabel = new QLabel("Value:");
     m_valueBox = new QLabel;
+    m_valueBox->setTextFormat(Qt::RichText);  // always: escaped text alone would be shown as "&quot;" otherwise
     m_valueBox->setFrameShape(QFrame::StyledPanel);
     m_valueBox->setFrameShadow(QFrame::Sunken);
     m_valueBox->setAutoFillBackground(true);
     m_valueBox->setBackgroundRole(QPalette::Base);
-    m_valueBox->setMinimumWidth(fontMetrics().horizontalAdvance("M") * 10);
+    m_valueBox->setMinimumWidth(fontMetrics().horizontalAdvance("M") * 13);
     m_valueBox->setContentsMargins(4, 1, 4, 1);
     m_valueBox->setToolTip("Type a number while the tool asks for one; Enter applies it, Backspace edits, Esc cancels.");
     statusBar()->addWidget(m_statusLabel, 1);
@@ -706,8 +811,10 @@ void MainWindow::buildStatusBar() {
 
 void MainWindow::refresh() {
     QString title = m_currentPath.empty() ? "EverCad" : "EverCad - " + qs(textutil::fileName(m_currentPath));
+    // While a log plays the title stays the same, so a screen recorder can find the window by it.
+    if (m_gl && m_gl->playback()) title = "EverCad - playing";
     setWindowTitle(title + "[*]");
-    setWindowModified(isModified());
+    setWindowModified(m_gl && m_gl->playback() ? false : isModified());
 
     for (auto& [id, b] : m_toolButtons) b->setChecked(id == m_view.toolId());
     for (auto& [id, a] : m_toolActions) a->setChecked(id == m_view.toolId());
@@ -724,7 +831,8 @@ void MainWindow::refresh() {
     m_valueLabel->setEnabled(active);
     m_valueBox->setEnabled(active);
     if (m_view.valueText().empty()) {
-        m_valueBox->setText(active ? "<span style='color:gray'>type a number</span>" : "");
+        const char* placeholder = m_view.valueLabel() == "Size" ? "type a size, e.g. 20x20" : "type a number";
+        m_valueBox->setText(active ? QString("<span style='color:gray'>%1</span>").arg(placeholder) : "");
     } else {
         m_valueBox->setText(qs(m_view.valueText()).toHtmlEscaped() + "|");
     }
@@ -777,6 +885,10 @@ bool MainWindow::maybeSave() {
 void MainWindow::newDocument() {
     m_view.replaceDocument(Document());
     m_view.commandLog().add("new");
+    // What a log copied from this line needs to replay the same way: the unit typed lengths use, the view's size and
+    // the camera (File > New keeps the camera where it was).
+    m_view.commandLog().add(std::string("unit ") + currentUnitInfo().id);
+    m_view.logViewState();
     m_currentPath.clear();
     markSaved();
 }
@@ -950,6 +1062,16 @@ void MainWindow::applyUnit(int unit) {
     say(Str("Units: %1 (the model is stored in meters; only the display changes)").arg(unitInfo(u).name));
 }
 
+void MainWindow::showStairDesign() {
+    switch (runStairDialog(this, m_view.stairSettings())) {
+    case StairDialogResult::Place: m_view.placeStair(m_view.stairSettings().design); break;
+    case StairDialogResult::Draw: m_view.setTool("stair"); break;
+    case StairDialogResult::Cancel: break;
+    }
+    refresh();
+    m_gl->setFocus();
+}
+
 void MainWindow::showSettings() {
     QDialog dlg(this);
     dlg.setWindowTitle("Settings");
@@ -1044,6 +1166,29 @@ void MainWindow::showManual() {
         m_manual = new QDialog(this);
         m_manual->setWindowTitle("EverCad manual");
         auto* lay = new QVBoxLayout(m_manual);
+
+        // Search bar: every match is highlighted in yellow, the current one in orange; Enter / Shift+Enter (or the
+        // arrow buttons, F3 / Shift+F3) step through them.
+        auto* searchRow = new QHBoxLayout;
+        auto* find = new QLineEdit;
+        find->setObjectName("manualSearch");
+        find->setPlaceholderText("Search the manual (Ctrl+F), e.g. rotate, library, push/pull");
+        find->setClearButtonEnabled(true);
+        auto* prev = new QToolButton;
+        prev->setText(QString::fromUtf8("\xE2\x96\xB2"));  // up triangle
+        prev->setToolTip("Previous match (Shift+Enter, Shift+F3)");
+        auto* next = new QToolButton;
+        next->setText(QString::fromUtf8("\xE2\x96\xBC"));  // down triangle
+        next->setToolTip("Next match (Enter, F3)");
+        auto* count = new QLabel;
+        count->setMinimumWidth(fontMetrics().horizontalAdvance("999 of 999") + 8);
+        searchRow->addWidget(new QLabel("Find:"));
+        searchRow->addWidget(find, 1);
+        searchRow->addWidget(prev);
+        searchRow->addWidget(next);
+        searchRow->addWidget(count);
+        lay->addLayout(searchRow);
+
         auto* text = new QTextBrowser;
         text->setHtml(html);
         lay->addWidget(text);
@@ -1051,10 +1196,87 @@ void MainWindow::showManual() {
         connect(buttons, &QDialogButtonBox::rejected, m_manual, &QDialog::hide);
         lay->addWidget(buttons);
         m_manual->resize(900, 700);
+
+        // Shared search state: the match positions and which one is current.
+        struct Search {
+            QList<QTextCursor> hits;
+            int current = -1;
+        };
+        auto state = std::make_shared<Search>();
+        auto paint = [text, count, find, state] {
+            QList<QTextEdit::ExtraSelection> sel;
+            for (int i = 0; i < state->hits.size(); ++i) {
+                QTextEdit::ExtraSelection e;
+                e.cursor = state->hits[i];
+                e.format.setBackground(i == state->current ? QColor(255, 150, 40) : QColor(255, 236, 110));
+                sel.push_back(e);
+            }
+            text->setExtraSelections(sel);
+            if (find->text().trimmed().isEmpty()) count->clear();
+            else if (state->hits.isEmpty()) count->setText("No match");
+            else count->setText(QString("%1 of %2").arg(state->current + 1).arg(state->hits.size()));
+            QPalette pal = find->palette();
+            pal.setColor(QPalette::Base, !find->text().trimmed().isEmpty() && state->hits.isEmpty() ? QColor(255, 220, 220)
+                                                                                                     : QApplication::palette().color(QPalette::Base));
+            find->setPalette(pal);
+        };
+        auto show = [text, state, paint](int i) {
+            if (state->hits.isEmpty()) {
+                paint();
+                return;
+            }
+            state->current = (i % state->hits.size() + state->hits.size()) % state->hits.size();
+            QTextCursor c = state->hits[state->current];
+            c.clearSelection();  // move the view without selecting the text
+            text->setTextCursor(c);
+            text->ensureCursorVisible();
+            paint();
+        };
+        auto search = [text, find, state, show, paint] {
+            state->hits.clear();
+            state->current = -1;
+            const QString needle = find->text().trimmed();
+            if (!needle.isEmpty()) {
+                QTextCursor c(text->document());
+                while (true) {
+                    c = text->document()->find(needle, c);  // case-insensitive by default
+                    if (c.isNull()) break;
+                    state->hits.push_back(c);
+                }
+            }
+            if (state->hits.isEmpty()) paint();
+            else show(0);
+        };
+        auto step = [state, show](int d) {
+            if (!state->hits.isEmpty()) show(state->current + d);
+        };
+        connect(find, &QLineEdit::textChanged, m_manual, search);
+        connect(find, &QLineEdit::returnPressed, m_manual, [step] {
+            step(QApplication::keyboardModifiers() & Qt::ShiftModifier ? -1 : 1);
+        });
+        connect(next, &QToolButton::clicked, m_manual, [step] { step(1); });
+        connect(prev, &QToolButton::clicked, m_manual, [step] { step(-1); });
+        auto* focusFind = new QAction(m_manual);
+        focusFind->setShortcut(QKeySequence::Find);
+        connect(focusFind, &QAction::triggered, m_manual, [find] {
+            find->setFocus();
+            find->selectAll();
+        });
+        auto* nextAct = new QAction(m_manual);
+        nextAct->setShortcut(QKeySequence("F3"));
+        connect(nextAct, &QAction::triggered, m_manual, [step] { step(1); });
+        auto* prevAct = new QAction(m_manual);
+        prevAct->setShortcut(QKeySequence("Shift+F3"));
+        connect(prevAct, &QAction::triggered, m_manual, [step] { step(-1); });
+        m_manual->addActions({focusFind, nextAct, prevAct});
+        // Enter in the search box must not trigger the dialog's default button (Close).
+        for (QAbstractButton* b : buttons->buttons())
+            if (auto* pb = qobject_cast<QPushButton*>(b)) pb->setAutoDefault(false), pb->setDefault(false);
     }
     m_manual->show();
     m_manual->raise();
     m_manual->activateWindow();
+    if (auto* find = m_manual->findChild<QLineEdit*>("manualSearch")) find->setFocus();
 }
 
 // Everything done in this session as replayable commands (see app/CommandLog.h).
@@ -1107,7 +1329,7 @@ void MainWindow::closeEvent(QCloseEvent* e) {
         return;
     }
     m_settings.trayOpen = m_tray->openSections().join('|').toStdString();
-    m_settings.trayKnown = "Entity Info|Layers|Outliner|Library|Paint Color";
+    m_settings.trayKnown = "Entity Info|Layers|Outliner|Paint Color";
     m_settings.trayShown = m_tray->isVisible();
     m_settings.save();
     if (m_view.commandLog().lines().size() >= 3) {  // keep the session's steps for a bug report
@@ -1127,4 +1349,96 @@ void MainWindow::dropEvent(QDropEvent* e) {
     if (urls.isEmpty() || !urls.first().isLocalFile()) return;
     if (!maybeSave()) return;
     loadFile(ss(urls.first().toLocalFile()));
+}
+
+// ------------------------------------------------------------------ playing a command log
+
+void MainWindow::playLog(const std::string& path) {
+    std::ifstream in(textutil::pathFromUtf8(path), std::ios::binary);
+    if (!in) {
+        message("Play Command Log", "Could not open " + path);
+        return;
+    }
+    m_playLines.clear();
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        m_playLines.push_back(line);
+    }
+    m_playAt = 0;
+    m_pace = 250;
+    m_movePace = 15;
+    m_playDown = false;
+    if (!m_playTimer) {
+        m_playTimer = new QTimer(this);
+        m_playTimer->setSingleShot(true);
+        connect(m_playTimer, &QTimer::timeout, this, [this] { playStep(); });
+        connect(m_gl, &GLView::stopPlaybackWanted, this, [this] { stopPlaying("Playback stopped"); });
+    }
+    m_gl->setPlayback(true);
+    m_gl->setCaption(QString());
+    refresh();
+    say("Playing " + path + " in a " + std::to_string(m_view.width()) + " x " + std::to_string(m_view.height()) +
+        " view (Esc stops)");
+    m_playTimer->start(300);
+}
+
+void MainWindow::stopPlaying(const std::string& why) {
+    if (m_playTimer) m_playTimer->stop();
+    m_gl->setPlayback(false);
+    m_playLines.clear();
+    refresh();
+    if (!why.empty()) say(why);
+}
+
+void MainWindow::playStep() {
+    while (m_playAt < m_playLines.size()) {
+        const std::string line = m_playLines[m_playAt++];
+        std::istringstream ls(line);
+        std::string cmd;
+        if (!(ls >> cmd)) continue;
+        if (cmd == "#") {  // a directive, or an ordinary comment
+            std::string what;
+            ls >> what;
+            std::string rest;
+            std::getline(ls, rest);
+            while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+            if (what == "pace") m_pace = std::max(0, std::atoi(rest.c_str()));
+            else if (what == "movepace") m_movePace = std::max(0, std::atoi(rest.c_str()));
+            else if (what == "caption") m_gl->setCaption(QString::fromStdString(rest));
+            else if (what == "wait") {
+                m_playTimer->start(std::max(0, std::atoi(rest.c_str())));
+                return;
+            }
+            continue;
+        }
+        if (cmd == "size" || cmd[0] == '#') continue;
+        const ReplayResult r = replayCommands(m_view, line);
+        if (!r.ok) {
+            stopPlaying("Playback stopped at line " + std::to_string(m_playAt) + ": " + r.error);
+            return;
+        }
+        std::string base = cmd;
+        int x = 0, y = 0;
+        if (cmd == "pmove" || cmd == "pdown" || cmd == "pup" || cmd == "pdbl" || cmd == "ptpl") {  // a model point
+            base = cmd.substr(1);
+            float px = 0, py = 0, pz = 0;
+            ls >> px >> py >> pz;
+            const IPoint ip = projectToView(m_view, Vec3(px, py, pz));
+            x = ip.x();
+            y = ip.y();
+        } else {
+            ls >> x >> y;
+        }
+        const bool mouse = base == "move" || base == "down" || base == "up" || base == "dbl" || base == "tpl";
+        if (mouse) {
+            if (base == "down") m_playDown = true;
+            if (base == "up") m_playDown = false;
+            m_gl->setPlaybackPointer(QPoint(x, y), m_playDown);
+        }
+        m_gl->update();
+        if (base != "move") refresh();
+        m_playTimer->start(base == "move" ? m_movePace : m_pace);
+        return;
+    }
+    stopPlaying("Playback finished");
 }

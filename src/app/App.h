@@ -66,6 +66,7 @@ private:
     void dialogs();
     void manualWindow();
     void logWindow();
+    void viewMenu();  // right-click menu of the 3D view (a right click that did not drag: dragging orbits)
     void handleInput();
     void message(const std::string& title, const std::string& text);
     void newDocument();
@@ -95,6 +96,8 @@ private:
     float m_viewX = 0, m_viewY = 0, m_viewW = 100, m_viewH = 100;
     float m_fbScaleX = 1, m_fbScaleY = 1;
     bool m_leftDown = false, m_navigating = false;
+    bool m_openViewMenu = false;  // open the right-click menu this frame
+    IPoint m_menuPt;              // where the right click was (view pixels)
     bool m_valueDirty = false;
 
     bool m_showManual = false, m_showSettings = false, m_showAbout = false, m_showMessage = false;

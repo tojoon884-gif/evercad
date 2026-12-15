@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Stairs.h"
 #include "core/Color.h"
 #include "core/Document.h"
 #include "core/Geometry.h"
@@ -19,6 +20,25 @@ struct PointerEvent {
     bool leftDown = false;                // the left button is held (a drag)
 };
 
+// The sizes the Pipe and Duct tools use (tools/RunTools.h). Kept here because a tool object is made anew each time
+// it is chosen, and the size typed for the last run should still be there for the next one.
+struct RunSettings {
+    float pipeDiameter = 0.0254f;  // outside diameter, meters (1 in)
+    int pipeMaterial = 0;          // index into the Pipe tool's materials (copper, PVC, cold, hot, gas)
+    bool ductRound = false;
+    bool ductOval = false;                        // (not round) a flat oval of ductWidth x ductHeight
+    float ductWidth = 0.30f, ductHeight = 0.20f;  // rectangular or oval duct, meters
+    float ductDiameter = 0.25f;                   // round duct, meters
+};
+
+// The Stair tool's and the Stair Design dialog's settings (tools/StairTool.h), kept here for the same reason as
+// RunSettings. The drawing tool uses the design's width and maximum riser.
+struct StairSettings {
+    StairDesign design;        // core/Stairs.h: shape, rise, width, maximum riser, tread...
+    float minTread = 0.254f;   // 10 in: shallower treads get a warning
+    int align = 0;             // StairAlign: where the clicked path is on the stair (0 left side, 1 middle, 2 right)
+};
+
 // What the viewport hands every tool. Tools never see widgets, OpenGL or the camera.
 struct ToolContext {
     Document& doc;
@@ -30,6 +50,9 @@ struct ToolContext {
     // calls valueBox("Angle") to enable it with that label, and valueBox("") to turn it
     // off again. Use Tool::setValueBox(), which also copes with a missing callback.
     std::function<void(const Str&)> valueBox;
+
+    RunSettings runs;  // Pipe and Duct tools
+    StairSettings stairs;  // Stair tool
 };
 
 // Base class for all tools. To add a tool: subclass this, then register it in

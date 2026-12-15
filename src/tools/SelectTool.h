@@ -47,6 +47,7 @@ private:
     // it must not collapse the selection yet. It collapses on the next mouse move once the
     // double-click time has passed.
     bool m_pending = false;
+    int m_solidFace = -1;  // the face whose solid the last triple-click selected alone (again: everything connected)
     Pick m_pendingPick;
     ElapsedTimer m_clock;
 };

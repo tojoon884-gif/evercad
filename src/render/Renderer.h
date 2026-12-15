@@ -73,12 +73,14 @@ private:
         GLint first;
         GLsizei count;
         int level;  // faces: stacking level (see faceStackLevels)
+        bool seeThrough = false;  // faces of a see-through group: blended after the solid ones
     };
     struct Cache {
         bool valid = false;
         std::uint64_t key = 0;
         std::vector<Range> faces, edges;
         int maxLevel = 0;
+        bool anySeeThrough = false;  // some face is in a see-through group
         std::vector<Vec3> selected;  // selected edges, drawn thick
     };
     static std::uint64_t fingerprint(const Document& doc);

@@ -376,6 +376,30 @@ void paint(Painter& p, const std::string& id) {
         p.rect(19, 20, 10, 4);
         p.pen(kInk, 0.9f);
         for (int x = 21; x < 29; x += 2) p.line({float(x), 20}, {float(x), 22});
+    } else if (id == "dimension") {
+        // A block with a dimension above its top edge: extension lines, the dimension line and two ticks.
+        p.pen(kInk, 1.3f);
+        p.brush({215, 222, 232});
+        p.rect(5, 17, 22, 11);
+        p.pen(kInk, 1.f);
+        p.line({5, 15}, {5, 6});    // extension lines
+        p.line({27, 15}, {27, 6});
+        p.pen(kBlue, 1.4f);
+        p.line({4, 9}, {28, 9});    // dimension line
+        p.pen(kBlue, 1.8f);
+        p.line({3, 11}, {7, 7});    // ticks
+        p.line({25, 11}, {29, 7});
+    } else if (id == "stair") {
+        // A flight of four steps seen from the side, with a little depth.
+        Poly side{{3, 28}, {3, 22}, {9, 22}, {9, 16}, {15, 16}, {15, 10}, {21, 10}, {21, 4}, {27, 4}, {27, 28}};
+        p.pen(kInk, 1.2f);
+        p.brush({226, 200, 160});
+        for (int i = 0; i < 4; ++i) {  // tread tops
+            const float x = 3.f + 6.f * float(i), y = 22.f - 6.f * float(i);
+            p.polygon({{x, y}, {x + 3, y - 2}, {x + 9, y - 2}, {x + 6, y}});
+        }
+        p.brush({200, 172, 132});
+        p.polygon(side);
     } else if (id == "orbit") {
         p.pen(kInk, 1.3f);
         p.brush({200, 220, 245});
@@ -423,6 +447,42 @@ void paint(Painter& p, const std::string& id) {
             p.line({2.5f, 3.5f}, {2.5f, 12});
             p.line({29.5f, 29.5f}, {29.5f, 21});
         }
+    } else if (id == "pipe") {
+        // A copper pipe coming in level and turning down through a rounded elbow, open end facing us.
+        Poly run{{3, 9}, {16, 9}};
+        for (int i = 1; i <= 8; ++i) {  // elbow: quarter circle about (16, 17), radius 8
+            const float a = (90.f - 90.f * float(i) / 8.f) * kPi / 180.f;
+            run.push_back({16 + 8 * std::cos(a), 17 - 8 * std::sin(a)});
+        }
+        run.push_back({24, 26});
+        p.noBrush();
+        p.pen(kInk, 9.f);
+        p.path(run);
+        p.pen({196, 118, 56}, 6.6f);
+        p.path(run);
+        p.pen({236, 176, 120}, 1.6f);  // shine along the top
+        Poly shine;
+        for (const IconPt& q : run) shine.push_back({q.x - (q.y > 9.5f ? 1.6f : 0.f), q.y - (q.x < 16.5f ? 1.6f : 0.f)});
+        p.path(shine);
+        p.pen(kInk, 1.3f);
+        p.brush({120, 70, 30});
+        p.ellipse({24, 27}, 4.3f, 1.8f);  // the open end
+    } else if (id == "duct") {
+        // A galvanized rectangular duct in perspective with an elbow going up at the far end.
+        p.pen(kInk, 1.3f);
+        p.brush({200, 205, 210});
+        p.polygon({{3, 17}, {17, 17}, {17, 27}, {3, 27}});           // front side
+        p.brush({226, 230, 234});
+        p.polygon({{3, 17}, {8, 13}, {22, 13}, {17, 17}});           // top
+        p.brush({170, 176, 182});
+        p.polygon({{17, 17}, {22, 13}, {22, 23}, {17, 27}});         // end side
+        p.brush({200, 205, 210});
+        p.polygon({{19, 15}, {19, 4}, {29, 4}, {29, 15}, {22, 13}});  // riser going up
+        p.brush({120, 126, 132});
+        p.polygon({{19, 4}, {24, 2}, {31, 2}, {29, 4}});              // its open top
+        p.pen({150, 156, 162}, 1.f);
+        p.line({7, 17}, {7, 27});  // seams
+        p.line({12, 17}, {12, 27});
     } else if (id == "hide") {
         eye(p, true);
     } else if (id == "unhide") {
@@ -433,9 +493,9 @@ void paint(Painter& p, const std::string& id) {
 }  // namespace
 
 const std::vector<std::string>& toolIconIds() {
-    static const std::vector<std::string> ids = {"select", "eraser", "line",   "rectangle", "circle",  "arc",
+    static const std::vector<std::string> ids = {"select", "eraser", "line",   "rectangle", "circle",  "arc", "pipe", "duct",
                                                  "move",   "rotate", "scale",  "pushpull",  "offset",  "followme",
-                                                 "paint",  "tape",   "orbit",  "pan",       "zoom",    "extents",
+                                                 "paint",  "tape",   "dimension", "stair", "orbit",  "pan",       "zoom",    "extents",
                                                  "group",  "ungroup", "hide",  "unhide"};
     return ids;
 }

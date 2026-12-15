@@ -10,9 +10,9 @@ bool hasMarker(SnapKind k) { return isFeature(k) || k == SnapKind::OnEdge || k =
 }  // namespace
 
 Str TapeMeasureTool::hint() const {
-    return m_guideMode ? "Tape Measure (+ guide): click a start point, then where the guide point goes, or type a distance + Enter. "
+    return m_guideMode ? "Tape Measure (+ guide): click a start point, then where the guide point goes, or type a distance + Enter. Tap Shift to freeze/release the direction. "
                          "Ctrl: measure only. Esc clears."
-                       : "Tape Measure (measure only): click two points to measure. Ctrl: make guide points again. Esc clears.";
+                       : "Tape Measure (measure only): click two points to measure. Tap Shift to freeze/release the direction. Ctrl: make guide points again. Esc clears.";
 }
 
 // Snap feature if one is near the cursor (any height), else the point sliding along the nearest guide or edge,
@@ -50,14 +50,19 @@ bool TapeMeasureTool::pointAt(const PointerEvent& ev, float planeZ, Vec3& out, S
 
 Vec3 TapeMeasureTool::endFor(const Vec3& cursor) const {
     Vec3 d = cursor - m_a;
-    if (m_axis >= 0) {
+    if (m_dirLocked) {
+        d = m_lockDir * Vec3::dotProduct(d, m_lockDir);
+    } else if (m_axis >= 0) {
         Vec3 ax(0, 0, 0);
         ax[m_axis] = 1.f;
         d = ax * Vec3::dotProduct(d, ax);
     }
     if (!m_hasTyped) return m_a + d;
     if (m_typedLen < 1e-6f) return m_a;
-    if (d.length() < 1e-6f) d = m_axis >= 0 ? Vec3(m_axis == 0, m_axis == 1, m_axis == 2) : Vec3(1, 0, 0);
+    if (d.length() < 1e-6f) {
+        if (m_dirLocked) d = m_lockDir;
+        else d = m_axis >= 0 ? Vec3(m_axis == 0, m_axis == 1, m_axis == 2) : Vec3(1, 0, 0);
+    }
     return m_a + d.normalized() * m_typedLen;
 }
 
@@ -122,6 +127,7 @@ void TapeMeasureTool::mousePress(const PointerEvent& ev) {
     m_kindA = k;
     m_kindB = SnapKind::None;
     m_axis = -1;
+    m_dirLocked = false;
     m_hasTyped = false;
     m_stage = Stage::Measuring;
     if (m_guideMode) {
@@ -154,11 +160,25 @@ void TapeMeasureTool::keyPress(int key) {
         return;
     }
     if (m_stage != Stage::Measuring) return;
+    if (key == Key::Shift) {
+        if (m_dirLocked) {
+            m_dirLocked = false;
+            m_ctx.status("Direction released");
+        } else if ((m_b - m_a).length() > 1e-3f) {
+            m_lockDir = (m_b - m_a).normalized();
+            m_dirLocked = true;
+            m_axis = -1;
+            m_ctx.status("Direction frozen (tap Shift to release)");
+        }
+        if (m_hoverValid) m_b = endFor(m_hover);
+        return;
+    }
     int axis = -1;
     if (key == Key::X || key == Key::Right) axis = 0;
     else if (key == Key::Y || key == Key::Left) axis = 1;
     else if (key == Key::Z || key == Key::Up) axis = 2;
     else return;
+    m_dirLocked = false;
     m_axis = (m_axis == axis) ? -1 : axis;
     if (m_hoverValid) m_b = endFor(m_hover);
     m_ctx.status(m_axis < 0 ? "Axis lock off" : Str("Locked to the %1 axis").arg(m_axis == 0 ? "red" : m_axis == 1 ? "green" : "blue"));
@@ -192,6 +212,7 @@ void TapeMeasureTool::cancel() {
     m_stage = Stage::Idle;
     m_hoverValid = false;
     m_axis = -1;
+    m_dirLocked = false;
     m_hasTyped = false;
 }
 
@@ -212,7 +233,9 @@ void TapeMeasureTool::paintOverlay(Overlay& out) const {
     }
 
     Vec4 lineColor = colors::kSnapCenter;
-    if (m_stage == Stage::Measuring && m_axis >= 0)
+    if (m_stage == Stage::Measuring && m_dirLocked)
+        lineColor = Vec4(0.85f, 0.2f, 0.85f, 1.f);
+    else if (m_stage == Stage::Measuring && m_axis >= 0)
         lineColor = m_axis == 0 ? Vec4(0.85f, 0.1f, 0.1f, 1.f) : m_axis == 1 ? Vec4(0.1f, 0.6f, 0.1f, 1.f) : Vec4(0.1f, 0.2f, 0.9f, 1.f);
     out.addLine(m_a, m_b, lineColor);
     out.addMarker(m_a, hasMarker(m_kindA) ? snapColor(m_kindA) : colors::kSnapCenter);

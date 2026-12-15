@@ -53,6 +53,14 @@ public:
     }
 
     bool ortho() const { return m_ortho; }
+    Quat rotation() const { return m_rot; }
+    // Everything the view depends on at once (the command log's "camera" line).
+    void setState(const Quat& rotation, const Vec3& target, float distance, bool ortho) {
+        m_rot = rotation.normalized();
+        m_target = target;
+        m_dist = std::max(1e-6f, distance);
+        m_ortho = ortho;
+    }
     void setOrtho(bool on) { m_ortho = on; }
 
     // Turn to a standard view, keeping the target and zoom.
@@ -151,6 +159,14 @@ public:
             const Vec3 p = r.o + r.d * t;  // point under the cursor on the focal plane
             m_target = p + (m_target - p) * f;
         }
+        m_dist = newDist;
+    }
+
+    // Zoom toward (or away from) a model point that stays where it is on screen: target and eye both scale about
+    // it, so zooming in closes in on the point and never passes it.
+    void zoomAbout(const Vec3& p, float wheelDelta) {
+        const float newDist = std::clamp(m_dist * std::pow(0.9985f, wheelDelta), kMinDist, kMaxDist);
+        m_target = p + (m_target - p) * (newDist / m_dist);
         m_dist = newDist;
     }
 

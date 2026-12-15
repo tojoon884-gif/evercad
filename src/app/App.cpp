@@ -264,6 +264,7 @@ void App::ui(float fbScaleX, float fbScaleY) {
     m_view.setSize(int(m_viewW), int(m_viewH), fbScaleX);
 
     handleInput();
+    viewMenu();
     dialogs();
     manualWindow();
     logWindow();
@@ -344,6 +345,15 @@ void App::menus() {
         if (item("Delete", "Delete")) m_view.deleteSelection();
         if (item("Hide", "")) m_view.hideSelection();
         if (item("Unhide All", "Shift+H")) m_view.showAllHidden();
+        if (ImGui::MenuItem("See Through", nullptr, m_view.document().selectionAllSeeThrough(),
+                            !m_view.document().selectedGroups().empty()))
+            m_view.seeThroughSelection(!m_view.document().selectionAllSeeThrough());
+        if (ImGui::BeginMenu("Flip Along", m_view.document().hasSelection())) {
+            if (item("Red Direction", "")) m_view.flipSelection(0);
+            if (item("Green Direction", "")) m_view.flipSelection(1);
+            if (item("Blue Direction", "")) m_view.flipSelection(2);
+            ImGui::EndMenu();
+        }
         if (item("Select All", "Ctrl+A")) m_view.selectAll();
         if (item("Delete All Guides", "")) m_view.deleteAllGuides();
         if (item("Select None", "Ctrl+Shift+A")) m_view.selectNone();
@@ -499,6 +509,8 @@ void App::toolbar(float top, float width, float height) {
 
     header("Draw");
     for (const char* id : {"line", "arc", "rectangle", "circle"}) tool(id);
+    header("Pipe & Duct");
+    for (const char* id : {"pipe", "duct"}) tool(id);
     header("Edit");
     for (const char* id : {"move", "pushpull", "rotate", "followme", "scale", "offset"}) tool(id);
     header("Objects");
@@ -597,6 +609,11 @@ void App::handleInput() {
         m_view.mouseUp(pt, mods);
     }
     if (mouseOk && (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) m_navigating = true;
+    // A right click that did not drag (a drag orbits) opens the view's menu, as in SketchUp.
+    if (mouseOk && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 16.f) {
+        m_menuPt = pt;
+        m_openViewMenu = true;
+    }
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle) && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) m_navigating = false;
 
     const bool moved = io.MouseDelta.x != 0.f || io.MouseDelta.y != 0.f;
@@ -886,6 +903,68 @@ void App::colorDialog() {
         m_view.setPaintColor(m_colorBefore);
         ImGui::CloseCurrentPopup();
     }
+    ImGui::EndPopup();
+}
+
+void App::viewMenu() {
+    Document& doc = m_view.document();
+    if (m_openViewMenu) {
+        m_openViewMenu = false;
+        // Like SketchUp, right-clicking a group that is not selected selects it first.
+        const int under = m_view.groupAt(m_menuPt);
+        if (under >= 0) {
+            const std::vector<int> sel = doc.selectedGroups();
+            if (std::find(sel.begin(), sel.end(), under) == sel.end()) m_view.selectGroupInOutliner(under);
+        }
+        ImGui::OpenPopup("##viewmenu");
+    }
+    if (!ImGui::BeginPopup("##viewmenu")) return;
+    const IPoint pt = m_menuPt;
+    const int under = m_view.groupAt(pt);
+    const std::vector<int> groups = doc.selectedGroups();
+    const bool any = doc.hasSelection();
+    bool locked = false, unlocked = false;
+    for (int g : groups) (doc.groupLockedFlag(g) ? locked : unlocked) = true;
+    Vec3 center;
+    const bool circle = m_view.centerAt(pt, center);
+    bool shown = false;
+    auto item = [&](const char* label, bool enabled = true, bool checked = false) {
+        shown = true;
+        return ImGui::MenuItem(label, nullptr, checked, enabled);
+    };
+    if (under >= 0 && item("Edit Group", !doc.isLocked(under))) m_view.editGroupAt(pt);
+    if (doc.context() >= 0 && item("Close Group")) m_view.closeGroup();
+    if (any && item("Make Group")) m_view.groupSelection();
+    if (unlocked && item("Explode")) m_view.ungroupSelection();
+    if (unlocked && item("Lock")) m_view.lockSelection(true);
+    if (locked && item("Unlock")) m_view.lockSelection(false);
+    if (any && ImGui::BeginMenu("Flip Along")) {
+        shown = true;
+        if (ImGui::MenuItem("Red Direction")) m_view.flipSelection(0);
+        if (ImGui::MenuItem("Green Direction")) m_view.flipSelection(1);
+        if (ImGui::MenuItem("Blue Direction")) m_view.flipSelection(2);
+        ImGui::EndMenu();
+    } else if (any) {
+        shown = true;
+    }
+    if (!groups.empty()) {
+        const bool all = doc.selectionAllSeeThrough();
+        if (item("See Through", true, all)) m_view.seeThroughSelection(!all);
+    }
+    if (shown) ImGui::Separator();
+    if (any) {
+        if (item("Cut", !locked)) m_view.cutSelection();
+        if (item("Copy")) m_view.copySelection();
+    }
+    if (m_view.hasClipboard()) {
+        if (item("Paste")) m_view.paste();
+        if (item("Paste in Place")) m_view.pasteInPlace();
+    }
+    if (circle) {
+        ImGui::Separator();
+        if (item("Find Center")) m_view.findCenter(pt);
+    }
+    if (!shown) ImGui::TextDisabled("Nothing here: right-click an object");
     ImGui::EndPopup();
 }
 

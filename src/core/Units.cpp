@@ -39,6 +39,36 @@ void setCurrentUnit(Unit u) { g_current = u; }
 
 std::string formatLength(float meters) { return formatLength(meters, g_current); }
 
+std::string formatSize(float meters) {
+    const Unit u = currentUnit();
+    char buf[64];
+    if (u == Unit::Feet || u == Unit::FeetInches || u == Unit::Inches) {
+        long sixteenths = std::lround(std::fabs(meters) / 0.0254 * 16.0);
+        const long whole = sixteenths / 16;
+        long num = sixteenths % 16, den = 16;
+        while (num > 0 && num % 2 == 0) {
+            num /= 2;
+            den /= 2;
+        }
+        if (num == 0) std::snprintf(buf, sizeof buf, "%ld\"", whole);
+        else if (whole == 0) std::snprintf(buf, sizeof buf, "%ld/%ld\"", num, den);
+        else std::snprintf(buf, sizeof buf, "%ld %ld/%ld\"", whole, num, den);
+    } else {
+        std::snprintf(buf, sizeof buf, "%ld mm", std::lround(std::fabs(meters) * 1000.0));
+    }
+    return buf;
+}
+
+bool parseTradeSize(const std::string& text, double& meters) {
+    bool hasUnit = false;
+    for (const unsigned char ch : text)
+        if (std::isalpha(ch) || ch == '\'' || ch == '"') hasUnit = true;
+    if (hasUnit) return parseLength(text, meters);
+    const Unit u = currentUnit();
+    const bool imperial = u == Unit::Feet || u == Unit::FeetInches || u == Unit::Inches;
+    return parseLength(text + (imperial ? "\"" : "mm"), meters);
+}
+
 std::string formatLength(float meters, Unit u) {
     char buf[64];
     const UnitInfo& info = unitInfo(u);

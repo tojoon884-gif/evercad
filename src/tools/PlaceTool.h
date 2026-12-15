@@ -22,6 +22,8 @@ public:
     // Edit > Paste: the copied things go in as they were (groups stay groups, loose stays loose, into the group
     // being edited), not wrapped in a new group; no turning.
     void setPasteMode(bool on) { m_paste = on; }
+    // The placed group goes on this layer (made when first needed); empty = Layer 0.
+    void setLayerName(std::string name) { m_layer = std::move(name); }
 
     Str hint() const override;
     void mousePress(const PointerEvent& ev) override;
@@ -39,6 +41,7 @@ private:
     float m_minZ = 0.f;
     int m_turns = 0;
     bool m_paste = false;
+    std::string m_layer;
     bool m_valid = false;
     Vec3 m_offset;
     SnapKind m_kind = SnapKind::None;

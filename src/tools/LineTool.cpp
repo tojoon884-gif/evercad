@@ -84,10 +84,36 @@ bool LineTool::computeEnd(const PointerEvent& ev, Vec3& out, SnapKind& kind) con
     return true;
 }
 
+// The end point kept on the locked axis or frozen direction (pointing the way the mouse is): an axis key pressed
+// without moving the mouse afterwards must still decide where the line goes.
+Vec3 LineTool::onLock(const Vec3& end) const {
+    Vec3 dir;
+    if (m_dirLocked) {
+        dir = m_lockDir;
+    } else if (m_axis >= 0) {
+        dir = Vec3(0, 0, 0);
+        dir[m_axis] = 1.f;
+    } else {
+        return end;
+    }
+    return m_start + dir * Vec3::dotProduct(end - m_start, dir);
+}
+
 // With a typed length the mouse only chooses the direction.
 Vec3 LineTool::applyTyped(const Vec3& end) const {
     if (!m_hasTyped) return end;
-    Vec3 d = end - m_start;
+    Vec3 d = onLock(end) - m_start;
+    // Along a locked axis or direction the pointer itself decides which way: the end point may have come from
+    // another object's point (a reference projected onto the line), which can lie on the other side of the start.
+    if ((m_axis >= 0 || m_dirLocked) && m_hasLastMove) {
+        Vec3 dir = m_lockDir;
+        if (!m_dirLocked) {
+            dir = Vec3(0, 0, 0);
+            dir[m_axis] = 1.f;
+        }
+        const float t = closestParamOnLine(m_lastMove.ray, m_start, dir);
+        if (std::fabs(t) > 1e-6f) d = dir * t;
+    }
     if (d.length() < 1e-6f) {  // no direction from the mouse: the locked one, else red
         d = Vec3(1, 0, 0);
         if (m_dirLocked) d = m_lockDir;
@@ -99,11 +125,16 @@ Vec3 LineTool::applyTyped(const Vec3& end) const {
     return m_start + d.normalized() * m_typedLen;
 }
 
+void LineTool::addSegment(const Vec3& a, const Vec3& b) {
+    m_ctx.doc.addEdge(a, b);
+    if (autoFacesForEdge(m_ctx.doc, a, b) > 0) m_ctx.status("Closed loop: surface created");
+}
+
 void LineTool::commitSegment(const Vec3& end) {
     if ((end - m_start).length() < 1e-3f) return;
+    if (!segmentAllowed(m_start, end)) return;
     m_ctx.history.record(m_ctx.doc);
-    m_ctx.doc.addEdge(m_start, end);
-    if (autoFacesForEdge(m_ctx.doc, m_start, end) > 0) m_ctx.status("Closed loop: surface created");
+    addSegment(m_start, end);
     m_start = m_end = end;  // chain the next segment
     m_axis = -1;
     m_dirLocked = false;
@@ -153,6 +184,8 @@ void LineTool::mousePress(const PointerEvent& ev) {
 }
 
 void LineTool::mouseMove(const PointerEvent& ev) {
+    m_lastMove = ev;
+    m_hasLastMove = true;
     if (m_drawing) {
         if (computeEnd(ev, m_end, m_endKind)) {
             m_end = applyTyped(m_end);
@@ -188,6 +221,12 @@ void LineTool::keyPress(int key) {
     if (axis < 0) return;
     m_dirLocked = false;
     m_axis = (m_axis == axis) ? -1 : axis;
+    // The preview follows the lock at once: where the pointer is along the new axis (projecting the old end point
+    // instead could go the wrong way, when that point was on a surface behind the pointer).
+    Vec3 end = m_end;
+    SnapKind kind;
+    if (m_hasLastMove && computeEnd(m_lastMove, end, kind)) m_end = end;
+    m_end = applyTyped(onLock(m_end));
     m_ctx.status(m_axis < 0 ? "Axis lock off" : Str("Locked to %1 axis").arg(axisName(m_axis)));
 }
 

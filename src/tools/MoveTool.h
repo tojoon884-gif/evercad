@@ -8,13 +8,19 @@
 // selection itself). X / Y / Z lock the direction to an axis; Esc cancels.
 // If nothing is selected, the object under the first click is selected for the
 // move and deselected again afterwards, like SketchUp.
+//
+// Rotation grips (SketchUp's red "+" marks, drawn blue here): while something is selected, blue grips show on the
+// face of the selection's bounding box under the cursor (on its top when the cursor is not over it). Click a grip
+// and the selection turns about the line through the center of that face, square to it; move the mouse to set the
+// angle (snaps to 15 degrees, Shift for a free angle) and click again, or type the angle + Enter. Esc cancels.
 class MoveTool : public Tool {
 public:
-    bool inProgress() const override { return m_moving; }
+    bool inProgress() const override { return m_moving || m_rotating; }
     using Tool::Tool;
 
     Str hint() const override {
-        return "Move: click a start point, then the destination. X/Y/Z lock the axis, type a distance + Enter, Esc cancels. Press Shift to toggle COPY mode (the original stays); right after a copy, type 5x + Enter to make 5 copies in total. Nothing stays selected afterwards.";
+        return "Move: click a start point, then the destination. X/Y/Z lock the axis, type a distance + Enter, Esc cancels. Press Shift to toggle COPY mode (the original stays); right after a copy, type 5x + Enter to make 5 copies in total. Nothing stays selected afterwards. "
+               "Rotate: with something selected, blue grips appear on the face of its box under the cursor; click one, turn (15 degree steps, Shift = free), click again or type an angle + Enter.";
     }
     void mousePress(const PointerEvent& ev) override;
     void mouseMove(const PointerEvent& ev) override;
@@ -49,4 +55,26 @@ private:
     unsigned long long m_repState = 0;
 
     SnapResult m_hover;
+
+    // ---- rotation grips
+    struct GripFace {
+        int axis = 2;          // the face is square to this axis (0 = x, 1 = y, 2 = z)
+        bool high = true;      // on the high side of the box along that axis
+    };
+    bool gripFaceGeometry(const GripFace& gf, Vec3& center, Vec3& normal, Vec3 grips[4], Vec3& u, Vec3& v) const;
+    int gripUnderCursor(const PointerEvent& ev, const GripFace& gf) const;  // -1 none
+    bool faceUnderCursor(const Ray& ray, GripFace& out) const;              // the box face the ray enters, if any
+    void updateGripHover(const PointerEvent& ev);
+    float rotationAngleTo(const Ray& ray, bool freeAngle, bool& ok) const;
+    void commitRotation(float degrees);
+    void finishRotation();
+
+    GripFace m_gripFace;      // the face whose grips are shown
+    int m_hoverGrip = -1;     // grip under the cursor, or -1
+    float m_gripPx = 0.f;     // world units per pixel near the selection (for the size of the grip crosses)
+    bool m_rotating = false;
+    Vec3 m_rotPivot, m_rotAxis{0, 0, 1}, m_rotRef;  // center of the turn, unit axis, grip clicked (zero angle)
+    float m_rotAngle = 0.f;                          // degrees
+    bool m_rotTyped = false;
+    float m_rotTypedAngle = 0.f;
 };

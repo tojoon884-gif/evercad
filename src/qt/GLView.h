@@ -24,12 +24,20 @@ public:
     // Frees the View's OpenGL objects while the context still exists. Safe to call twice.
     void releaseGL();
 
+    // Playing a command log (File > Play Command Log): the mouse and keyboard are ignored, a pointer is drawn where the
+    // log's mouse is, and an optional caption is shown at the bottom of the view.
+    void setPlayback(bool on);
+    bool playback() const { return m_playback; }
+    void setPlaybackPointer(QPoint p, bool pressed);
+    void setCaption(const QString& text);
+
 signals:
     void changed();      // something in the model / view may have changed: refresh title, menus, value box
     void glFailed();     // initializeGL could not start the renderer (see glError())
     void glReady();      // the renderer is up (withContext works from now on)
     // A right click (not an orbit drag) at `pos` (view pixels); `global` is where the menu goes.
     void contextMenuWanted(QPoint pos, QPoint global);
+    void stopPlaybackWanted();  // Esc while a command log is playing
 
 protected:
     void initializeGL() override;
@@ -57,8 +65,14 @@ private:
     bool m_navigating = false;
     QPoint m_lastNav;
     bool m_ctrlAlone = false;  // Ctrl is down and no other key came with it (a lone Ctrl tap goes to the tool)
+    bool m_shiftAlone = false;  // Shift pressed with no other key or click yet: a tap (copy mode, ...) on release
     bool m_rightClick = false; // right button pressed and not dragged yet (a click opens the context menu)
     QPoint m_rightAt;
     qint64 m_lastDoubleMs = -1;  // when the last double-click came (a third click right after it is a triple click)
     QPoint m_lastDoubleAt;
+    bool m_playback = false;
+    QPoint m_pointer{-1, -1};
+    bool m_pointerDown = false;
+    QString m_caption;
+    void paintPlayback(QPainter& p);
 };

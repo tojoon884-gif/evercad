@@ -2,6 +2,7 @@
 // checks that the two models are identical.
 #include "app/Replay.h"
 #include "core/Picking.h"
+#include "core/Runs.h"
 #include "core/Units.h"
 #include "core/Serialize.h"
 #include "io/EvcFormat.h"
@@ -683,10 +684,396 @@ static void enter(View& v, const char* text) {
     v.valueEnter();
 }
 
+// Move tool rotation grips: with a box selected, the Move tool shows grips on the top of its bounds; a click on one
+// and a click a quarter turn further turns the box 90 degrees about the vertical line through its center. A typed
+// angle turns it back. The command log replays it.
+static void testMoveRotationGrips() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1000, 700, 1.f);
+    a.setStandardView(Camera::StdView::Iso);
+    a.setTool("rectangle");
+    clickAt(a, Vec3(0, 0, 0));
+    clickAt(a, Vec3(2, 1, 0));
+    CHECK(a.document().faces().size() == 1);
+    a.setTool("pushpull");
+    clickAt(a, Vec3(1, 0.5f, 0));
+    enter(a, "1");
+    Vec3 lo, hi;
+    CHECK(a.document().bounds(lo, hi));
+    CHECK(std::fabs(hi.x() - 2.f) < 1e-4f && std::fabs(hi.y() - 1.f) < 1e-4f && std::fabs(hi.z() - 1.f) < 1e-4f);
+    const float zTop = hi.z();
+
+    a.selectAll();
+    a.setTool("move");
+    const Vec3 c(1.f, 0.5f, zTop);
+    const Vec3 grip = c + Vec3(0.8f, 0, 0);  // 80% of the half width (1 m) along +x on the top face
+    moveTo(a, grip);
+    clickAt(a, grip);  // starts the turn
+    moveTo(a, c + Vec3(0, 0.6f, 0));
+    clickAt(a, c + Vec3(0, 0.6f, 0));  // a quarter turn counter-clockwise
+    CHECK(a.document().bounds(lo, hi));
+    CHECK(std::fabs((hi.x() - lo.x()) - 1.f) < 1e-3f && std::fabs((hi.y() - lo.y()) - 2.f) < 1e-3f);  // turned
+    CHECK(std::fabs((lo.x() + hi.x()) / 2 - 1.f) < 1e-3f && std::fabs((lo.y() + hi.y()) / 2 - 0.5f) < 1e-3f);  // same center
+    CHECK(a.document().hasSelection());  // stays selected for the next turn
+
+    // Typed: click a grip (the top face's grips now sit along the long side, y), type -90, Enter.
+    const Vec3 grip2 = c + Vec3(0, 0.8f, 0);
+    moveTo(a, grip2);
+    clickAt(a, grip2);
+    enter(a, "-90");
+    CHECK(a.document().bounds(lo, hi));
+    CHECK(std::fabs((hi.x() - lo.x()) - 2.f) < 1e-3f && std::fabs((hi.y() - lo.y()) - 1.f) < 1e-3f);  // back
+
+    a.undo();
+    CHECK(a.document().bounds(lo, hi));
+    CHECK(std::fabs((hi.x() - lo.x()) - 1.f) < 1e-3f);
+    a.redo();
+
+    View b;
+    const ReplayResult r = replayCommands(b, a.commandLog().text());
+    CHECK(r.ok);
+    CHECK(sameDoc(a.document(), b.document()));
+}
+
+// A grouped 6x6 post (5.5 x 5.5 in, 12 ft) tipped over by a grip on its side, as in a user's log.
+static void testGripTurnsGroupedPost() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1400, 900, 1.f);
+    a.setStandardView(Camera::StdView::Iso);
+    const float w = 0.1397f, h = 3.6576f;
+    a.setTool("rectangle");
+    clickAt(a, Vec3(0, 0, 0));
+    enter(a, "0.1397,0.1397");
+    a.setTool("pushpull");
+    clickAt(a, Vec3(w / 2, w / 2, 0));
+    enter(a, "3.6576");
+    a.zoomExtents();
+    // Selected the way the user did: a triple-click on a vertical edge (the front-left corner), then Make Group.
+    a.setTool("select");
+    {
+        const IPoint e = px(a, Vec3(0, 0, h * 0.6f));
+        a.mouseMove(e, Modifiers(0));
+        a.mouseDown(e, Modifiers(0));
+        a.mouseUp(e, Modifiers(0));
+        a.mouseDoubleClick(e, Modifiers(0));
+        a.mouseUp(e, Modifiers(0));
+        a.mouseTripleClick(e, Modifiers(0));
+        a.mouseUp(e, Modifiers(0));
+    }
+    CHECK(a.document().selectedFaceCount() == 6);  // the surfaces too, not only the lines
+    a.groupSelection();
+    Vec3 lo, hi;
+    CHECK(a.document().bounds(lo, hi) && std::fabs(hi.z() - h) < 1e-3f);
+    a.setTool("move");
+    // The front face (y = 0, facing -y) of the post; its grip above the middle, 80% of the way to the top.
+    const Vec3 c(w / 2, 0, h / 2), grip = c + Vec3(0, 0, h / 2 * 0.8f);
+    moveTo(a, grip);
+    clickAt(a, grip);
+    const Vec3 target = c + Vec3(h / 2 * 0.8f, 0, 0);  // a quarter turn about -y: the top goes toward +x
+    moveTo(a, target);
+    clickAt(a, target);
+    CHECK(a.document().bounds(lo, hi));
+    CHECK(hi.z() - lo.z() < 0.2f && hi.x() - lo.x() > 3.f);  // lying along x
+    for (const Face& f : a.document().faces())  // every surface went along
+        for (const Vec3& v : f.verts) CHECK(std::fabs(v.z() - h / 2) < 0.08f);
+}
+
+// File > New writes unit, size and camera after its "new" line (as MainWindow::newDocument does), so the part of a log
+// from "new" on replays by itself, in a view of another size and with another camera, to the same model and camera.
+static void testLogFromNewReplaysAlone() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1300, 820, 1.f);
+    a.orbit(IPoint(600, 400), 140, -60);  // the camera has moved before New, and New keeps it
+    a.wheel(IPoint(700, 300), 360.f);
+    a.replaceDocument(Document());
+    a.commandLog().add("new");
+    a.commandLog().add(std::string("unit ") + currentUnitInfo().id);
+    a.logViewState();
+    a.setTool("rectangle");  // drawn with pixel clicks only, so the replay depends on size and camera
+    click(a, 600, 420);
+    click(a, 760, 500);
+    a.setTool("pushpull");
+    click(a, 680, 460);
+    type(a, "1.5");
+    a.valueEnter();
+    CHECK(a.document().faces().size() >= 6);
+
+    std::string text = a.commandLog().text();
+    text = text.substr(text.find("\nnew\n") + 1);  // what a user copies from the "new" line on
+    CHECK(text.rfind("new\nunit m\nsize 1300 820 1\ncamera ", 0) == 0);
+    View b;
+    b.setSize(900, 600, 1.f);
+    b.setStandardView(Camera::StdView::Top);
+    setCurrentUnit(Unit::FeetInches);
+    const ReplayResult r = replayCommands(b, text);
+    CHECK(r.ok);
+    CHECK(sameDoc(a.document(), b.document()));
+    CHECK((a.camera().eye() - b.camera().eye()).length() < 1e-3f);
+    setCurrentUnit(Unit::Meters);
+}
+
+// Copy with the Move tool (a Shift tap), a typed distance with an inch mark (24" - the Shift typing " no longer turns
+// copy mode off, see GLView), then more copies typed as 5x, and (copied again) as *3.
+static void testMoveCopyAndRepeat() {
+    setCurrentUnit(Unit::FeetInches);
+    View a;
+    a.setSize(1400, 900, 1.f);
+    a.setStandardView(Camera::StdView::Iso);
+    const float w = 0.1397f, h = 1.f;
+    a.setTool("rectangle");
+    clickAt(a, Vec3(0, 0, 0));
+    enter(a, "5.5\",5.5\"");
+    a.setTool("pushpull");
+    clickAt(a, Vec3(w / 2, w / 2, 0));
+    enter(a, "39.37\"");
+    a.zoomExtents();
+    CHECK(a.document().faces().size() == 6);
+    a.selectAll();
+    a.setTool("move");
+    const Vec3 from(0, 0, h);  // a top corner, then along x
+    moveTo(a, from);
+    a.keyPress(Key::Shift);  // copy mode on
+    clickAt(a, from);
+    moveTo(a, from + Vec3(0.3f, 0, 0));
+    enter(a, "24\"");
+    CHECK(a.document().faces().size() == 12);  // the original stayed, a copy moved
+    float maxX = 0;
+    for (const Face& f : a.document().faces())
+        for (const Vec3& v : f.verts) maxX = std::max(maxX, v.x());
+    CHECK(std::fabs(maxX - (0.6096f + w)) < 1e-3f);
+    enter(a, "5x");
+    CHECK(a.document().faces().size() == 36);  // the original and 5 copies, 24" apart
+    a.undo();
+    CHECK(a.document().faces().size() == 12);
+    a.undo();
+    CHECK(a.document().faces().size() == 6);
+    a.selectAll();  // copy again, then *3
+    a.setTool("move");
+    moveTo(a, from);
+    a.keyPress(Key::Shift);
+    clickAt(a, from);
+    moveTo(a, from + Vec3(0.3f, 0, 0));
+    enter(a, "24\"");
+    enter(a, "*3");
+    CHECK(a.document().faces().size() == 24);  // the original and 3 copies
+    // The same with a group (as a piece of lumber usually is): every part of the copied group toggled it before.
+    a.undo();
+    a.undo();
+    CHECK(a.document().faces().size() == 6);
+    a.selectAll();
+    a.groupSelection();
+    a.setTool("move");
+    moveTo(a, from);
+    a.keyPress(Key::Shift);
+    clickAt(a, from);
+    moveTo(a, from + Vec3(0.3f, 0, 0));
+    enter(a, "24\"");
+    CHECK(a.document().faces().size() == 12);
+    enter(a, "4x");
+    CHECK(a.document().faces().size() == 30);  // the original and 4 copies
+    setCurrentUnit(Unit::Meters);
+}
+
+// A closed box as six faces, every face selected (so it can be grouped at once).
+static void addBoxSelected(Document& d, const Vec3& lo, const Vec3& hi) {
+    const Vec3 p[8] = {{lo.x(), lo.y(), lo.z()}, {hi.x(), lo.y(), lo.z()}, {hi.x(), hi.y(), lo.z()}, {lo.x(), hi.y(), lo.z()},
+                       {lo.x(), lo.y(), hi.z()}, {hi.x(), lo.y(), hi.z()}, {hi.x(), hi.y(), hi.z()}, {lo.x(), hi.y(), hi.z()}};
+    const int q[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 4, 7, 3}, {1, 2, 6, 5}};
+    d.clearSelection();
+    for (const auto& f : q) {
+        Face face;
+        for (int i : f) face.verts.push_back(p[i]);
+        d.addFace(face);
+    }
+    d.selectAll();
+}
+
+// Move closes a gap well under a millimeter (a user snapped a board's corner to the one 0.6 mm below it and
+// nothing moved: moves under 1 mm used to be dropped as "nothing to do").
+static void testMoveClosesTinyGap() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1400, 900, 1.f);
+    Document d;
+    addBoxSelected(d, Vec3(0, 0, 0), Vec3(0.03f, 0.01f, 0.005f));  // the lower board (small, so 0.6 mm is ~20 px)
+    d.clearSelection();
+    {
+        Document up;  // the upper board, 0.6 mm above the lower one, sharing its near left corner in plan
+        addBoxSelected(up, Vec3(0, 0, 0.0056f), Vec3(0.01f, 0.01f, 0.0106f));
+        for (Face f : up.faces()) {
+            f.selected = true;
+            d.addFace(f);
+        }
+    }
+    a.replaceDocument(d);
+    a.setStandardView(Camera::StdView::Iso);
+    a.zoomExtents();
+    CHECK(a.document().selectedFaceCount() == 6);
+    a.setTool("move");
+    clickAt(a, Vec3(0, 0, 0.0056f));  // the upper board's bottom corner
+    clickAt(a, Vec3(0, 0, 0.005f));     // the lower board's top corner below it
+    float maxZ = 0.f;  // the upper board's top: 10.6 mm before, 10 mm once it sits on the lower board
+    for (const Face& f : a.document().faces())
+        for (const Vec3& v : f.verts) maxZ = std::max(maxZ, v.z());
+    CHECK(std::fabs(maxZ - 0.01f) < 2e-5f);
+}
+
+// A copy snaps to the corners of its own original (a user copied a stud and dragged the copy's corner to the
+// original's opposite corner, to set it alongside; the original was skipped as "the selection", so no snap).
+static void testCopySnapsToOriginal() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1400, 900, 1.f);
+    Document d;
+    const float w = 0.0889f, t = 0.0381f, h = 0.3f;
+    addBoxSelected(d, Vec3(0, 0, 0), Vec3(w, t, h));
+    a.replaceDocument(d);
+    a.setStandardView(Camera::StdView::Iso);
+    a.zoomExtents();
+    a.setTool("move");
+    moveTo(a, Vec3(0, 0, 0));
+    a.keyPress(Key::Shift);  // copy
+    clickAt(a, Vec3(0, 0, 0));
+    const Vec3 target(w, t, 0);  // the original's diagonal corner (off every axis, so only a corner snap hits it)
+    // The cursor 4 px from the corner along the original's bottom edge: only the corner snap gives the corner
+    // itself (a point on the edge would leave the copy short).
+    const IPoint p = px(a, target), q = px(a, Vec3(w, 0, 0));
+    const float dx = float(q.x() - p.x()), dy = float(q.y() - p.y()), len = std::sqrt(dx * dx + dy * dy);
+    const IPoint c(p.x() + int(std::lround(4.f * dx / len)), p.y() + int(std::lround(4.f * dy / len)));
+    a.mouseMove(c, Modifiers(0));
+    a.mouseDown(c, Modifiers(0));
+    a.mouseUp(c, Modifiers(0));
+    CHECK(a.document().faces().size() == 12);
+    float maxX = 0.f;
+    for (const Face& f : a.document().faces())
+        for (const Vec3& v : f.verts) maxX = std::max(maxX, v.x());
+    float maxY = 0.f;
+    for (const Face& f : a.document().faces())
+        for (const Vec3& v : f.verts) maxY = std::max(maxY, v.y());
+    CHECK(std::fabs(maxX - 2 * w) < 1e-5f);
+    CHECK(std::fabs(maxY - 2 * t) < 1e-5f);
+}
+
+// Wheel zoom with the cursor near a corner closes in on that corner: it stays where it is on screen and in front
+// of the camera however far one zooms. A user zooming toward the corner of a stud butted (0.1 mm apart) against
+// another flew past it: the other stud's face "hid" the corner, so the zoom went to a face point beside it.
+static void testZoomStopsAtCorner() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1400, 900, 1.f);
+    Document d;
+    const float w = 0.0889f, t = 0.0381f, h = 0.5f;
+    addBoxSelected(d, Vec3(0, 0, 0), Vec3(w, t, h));
+    addBoxSelected(d, Vec3(0, t + 0.0001f, 0), Vec3(w, 2 * t + 0.0001f, h));  // the stud beside it, a hair apart
+    d.clearSelection();
+    a.replaceDocument(d);
+    a.setStandardView(Camera::StdView::Iso);
+    a.zoomExtents();
+    const Vec3 corner(w, t, h);  // a top corner, where the two studs meet
+    const IPoint c0 = px(a, corner);
+    const IPoint cur(c0.x() + 4, c0.y() - 2);  // a few pixels off the corner, as a hand leaves it
+    for (int i = 0; i < 40; ++i) a.wheel(cur, 120.f);
+    float x = 0.f, y = 0.f;
+    CHECK(a.camera().project(corner, a.width(), a.height(), x, y));  // still in front of the camera
+    float x2 = 0.f, y2 = 0.f;  // the other stud's matching corner, a hair away, may be the one zoomed to
+    CHECK(a.camera().project(Vec3(w, t + 0.0001f, h), a.width(), a.height(), x2, y2));
+    const auto still = [&](float px_, float py_) { return std::fabs(px_ - float(c0.x())) < 1.5f && std::fabs(py_ - float(c0.y())) < 1.5f; };
+    CHECK(still(x, y) || still(x2, y2));  // and where it was on screen
+    CHECK(a.camera().distance() < 0.01f);  // the zoom did go in
+}
+
+// Inside an open group, Push/Pull still snaps to the lines of the model around it (a user pulled the end of a
+// joist, opened for editing, to the far edge of the beam below it): outside geometry is faded but snappable.
+static void testPushPullSnapsOutsideOpenGroup() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(1400, 900, 1.f);
+    Document two;
+    addBoxSelected(two, Vec3(0, 0, 0), Vec3(2, 0.2f, 0.1f));  // the lower lumber, along x, a group
+    two.groupSelected();
+    two.clearSelection();
+    // the upper lumber resting across it, its end overhanging the lower one's near side (y = 0) by 0.15
+    {
+        Document up;
+        addBoxSelected(up, Vec3(0.5f, -0.15f, 0.1f), Vec3(0.6f, 1.f, 0.2f));
+        for (Face f : up.faces()) {
+            f.selected = true;
+            two.addFace(f);
+        }
+    }
+    two.clearSelection();
+    a.replaceDocument(two);
+    a.setStandardView(Camera::StdView::Iso);
+    a.zoomExtents();
+    a.setTool("select");  // the upper one becomes a group too: triple-click its top, Make Group
+    {
+        const IPoint t = px(a, Vec3(0.55f, 0.6f, 0.2f));
+        a.mouseMove(t, Modifiers(0));
+        a.mouseDown(t, Modifiers(0));
+        a.mouseUp(t, Modifiers(0));
+        a.mouseDoubleClick(t, Modifiers(0));
+        a.mouseUp(t, Modifiers(0));
+        a.mouseTripleClick(t, Modifiers(0));
+        a.mouseUp(t, Modifiers(0));
+    }
+    CHECK(a.document().selectedFaceCount() == 6);
+    a.groupSelection();
+    CHECK(a.editGroupAt(px(a, Vec3(0.55f, 0.6f, 0.2f))));  // open it, as a double-click does
+    CHECK(a.document().context() >= 0);
+    a.setTool("pushpull");
+    clickAt(a, Vec3(0.55f, -0.15f, 0.15f));  // the overhanging end face (it faces -y, toward the camera)
+    CHECK(a.toolBusy());
+    const Vec3 edgePt(1.4f, 0.f, 0.1f);       // on the lower lumber's top near edge, outside the open group
+    moveTo(a, edgePt);
+    clickAt(a, edgePt);
+    float minY = 10.f;
+    for (const Face& f : a.document().faces())
+        if (f.verts[0].z() > 0.1f + 1e-4f || f.verts[1].z() > 0.1f + 1e-4f)
+            for (const Vec3& v : f.verts) minY = std::min(minY, v.y());
+    CHECK(std::fabs(minY) < 1e-3f);  // flush with the lower lumber
+}
+
 // A tiny house drawn the SketchUp way, only with clicks, keys and typed values (the clicks land where the model
 // points appear on screen): a 6 x 4 m rectangle pulled up 3 m; a gable drawn on the front wall (a helper line straight
 // up, Z locking the blue axis, the two slopes to its top, the helper erased) and pulled back over the depth of the
 // house; a door and two windows drawn on the front wall and pushed in, the typed depth following the drag direction.
+// An axis key pressed without moving the mouse: the end goes where the pointer is along that axis, even when the
+// point the pointer was snapped to is on a surface behind it (here the floor, below the start).
+static void testAxisKeyFollowsPointer() {
+    View a;
+    a.setSize(1000, 700, 1.f);
+    a.setStandardView(Camera::StdView::Iso);
+    const Document& d = a.document();
+    a.setTool("rectangle");
+    clickAt(a, {-5, -5, 0});
+    moveTo(a, {4, 4, 0});
+    enter(a, "10,10");
+    clickAt(a, {-1, -1, 0});
+    moveTo(a, {0.5f, 0.5f, 0});
+    enter(a, "2,2");
+    a.setTool("pushpull");
+    clickAt(a, {0, 0, 0});
+    moveTo(a, {0, 0, 0.5f});
+    enter(a, "1");
+    a.setTool("line");
+    clickAt(a, {0.3f, 0.3f, 1});
+    moveTo(a, {0.3f, 0.3f, 3});  // straight above the start; behind the pointer is the floor
+    a.keyPress(Key::Up);
+    enter(a, "2");
+    a.cancelCurrent();
+    auto at = [](float v, float want) { return std::fabs(v - want) < 1e-3f; };
+    bool up = false;
+    for (const Edge& e : d.edges())
+        up = up || (at(e.a.z(), 1) && at(e.b.z(), 3)) || (at(e.b.z(), 1) && at(e.a.z(), 3));
+    if (!up)
+        for (const Edge& e : d.edges())
+            std::printf("edge (%g %g %g)-(%g %g %g)\n", e.a.x(), e.a.y(), e.a.z(), e.b.x(), e.b.y(), e.b.z());
+    CHECK(up);
+}
+
 static void testTinyHouse() {
     View a;
     a.setSize(1000, 700, 1.f);
@@ -857,8 +1244,578 @@ static void testGableOnSideWall() {
     CHECK(ends == 2);
 }
 
+
+// ---- Pipe and duct runs (core/Runs.h, tools/RunTools.h)
+
+// Every face flat and convex, and the solid closed and turned outwards: the volume from the faces (divergence
+// theorem) is then positive and matches the cross-section times the centreline.
+static bool solidFaces(const Document& d, int group = -2) {
+    for (const Face& f : d.faces()) {
+        if (group != -2 && d.rootGroup(f.group) != group) continue;
+        const Vec3 n = f.normal();
+        const size_t c = f.verts.size();
+        if (c < 3) return false;
+        for (const Vec3& v : f.verts)
+            if (std::fabs(Vec3::dotProduct(v - f.verts[0], n)) > 2e-4f) return false;  // flat
+        for (size_t i = 0; i < c; ++i) {  // convex, counter-clockwise about the normal
+            const Vec3 e1 = f.verts[(i + 1) % c] - f.verts[i], e2 = f.verts[(i + 2) % c] - f.verts[(i + 1) % c];
+            if (Vec3::dotProduct(Vec3::crossProduct(e1, e2), n) < -1e-7f) return false;
+        }
+    }
+    return true;
+}
+static float volume(const Document& d, int group = -2) {
+    double v = 0;
+    for (const Face& f : d.faces()) {
+        if (group != -2 && d.rootGroup(f.group) != group) continue;
+        for (size_t i = 1; i + 1 < f.verts.size(); ++i)
+            v += Vec3::dotProduct(f.verts[0], Vec3::crossProduct(f.verts[i], f.verts[i + 1])) / 6.0;
+    }
+    return float(v);
+}
+static bool near(float a, float b, float rel) { return std::fabs(a - b) <= rel * std::fabs(b); }
+
+static void testRunGeometry() {
+    const float kPi = 3.14159265f;
+    RunProfile pipe;
+    pipe.width = pipe.height = 0.1f;
+    pipe.sides = 16;
+    const float ring = 0.5f * 16 * 0.05f * 0.05f * std::sin(2 * kPi / 16);  // area of the 16-gon
+
+    {  // straight pipe: 2 ends + 16 sides, only the end outlines as lines
+        Document d;
+        CHECK(buildRun(d, {{0, 0, 0}, {3, 0, 0}}, pipe, Color::rgb(184, 115, 51)));
+        CHECK(d.faces().size() == 18 && d.edges().size() == 32);
+        CHECK(solidFaces(d) && near(volume(d), ring * 3, 1e-3f));
+        int centred = 0;
+        for (const Face& f : d.faces()) centred += f.center.set && (same(f.center.p, {0, 0, 0}) || same(f.center.p, {3, 0, 0}));
+        CHECK(centred == 2);  // the ends snap to the path's end points
+    }
+    {  // L-shaped pipe: an elbow of radius 1 x D; Pappus: volume = section x centreline
+        Document d;
+        CHECK(buildRun(d, {{0, 0, 0}, {2, 0, 0}, {2, 2, 0}}, pipe, Color()));
+        CHECK(solidFaces(d));
+        const float r = 0.1f, centre = 2 * (2 - r) + 0.5f * kPi * r;
+        CHECK(near(volume(d), ring * centre, 0.01f));
+        const std::vector<Vec3> path = roundedRunPath({{0, 0, 0}, {2, 0, 0}, {2, 2, 0}}, pipe);
+        CHECK(path.size() == 2 + 6 + 1 && same(path[1], {1.9f, 0, 0}) && same(path[path.size() - 2], {2, 0.1f, 0}));
+    }
+    {  // rectangular duct, level then up: the height (0.2) stays vertical on the level part, the width across
+        RunProfile duct;
+        duct.round = false;
+        duct.width = 0.3f;
+        duct.height = 0.2f;
+        Document d;
+        CHECK(buildRun(d, {{0, 0, 0}, {2, 0, 0}, {2, 0, 1.5f}}, duct, Color()));
+        CHECK(solidFaces(d));
+        Vec3 lo, hi;
+        CHECK(d.bounds(lo, hi) && near(lo.y(), -0.15f, 1e-3f) && near(hi.y(), 0.15f, 1e-3f) && near(lo.z(), -0.1f, 1e-3f));
+        // bend radius = 1 x the size in the bend's plane (the height, 0.2): centreline 1.8 + 1.3 + quarter circle
+        CHECK(near(volume(d), 0.06f * (1.8f + 1.3f + 0.5f * kPi * 0.2f), 0.01f));
+    }
+    {  // flat oval duct 0.4 x 0.2, level then up: half circles of radius 0.1 at the sides, flats on top and bottom
+        RunProfile oval;
+        oval.round = false;
+        oval.oval = true;
+        oval.width = 0.4f;
+        oval.height = 0.2f;
+        oval.sides = 24;
+        const std::vector<Vec3> ring = runSection({0, 0, 0}, {1, 0, 0}, oval);
+        CHECK(ring.size() == 26);
+        float area = 0;  // the section's area (it lies in the y-z plane)
+        for (size_t i = 0; i < ring.size(); ++i) {
+            const Vec3& p = ring[i];
+            const Vec3& q = ring[(i + 1) % ring.size()];
+            area += 0.5f * (p.y() * q.z() - q.y() * p.z());
+        }
+        const float circle = 12 * 0.01f * std::sin(kPi / 12);  // the two half circles: a 24-gon of radius 0.1
+        CHECK(near(std::fabs(area), circle + 0.2f * 0.2f, 1e-4f));
+        Document d;
+        CHECK(buildRun(d, {{0, 0, 0}, {2, 0, 0}}, oval, Color()));
+        CHECK(solidFaces(d) && near(volume(d), std::fabs(area) * 2, 1e-3f));
+        Vec3 lo, hi;
+        CHECK(d.bounds(lo, hi) && near(lo.y(), -0.2f, 1e-3f) && near(hi.y(), 0.2f, 1e-3f) && near(lo.z(), -0.1f, 1e-3f) &&
+              near(hi.z(), 0.1f, 1e-3f));
+        Document bent;
+        CHECK(buildRun(bent, {{0, 0, 0}, {2, 0, 0}, {2, 0, 1.5f}, {2, 1.5f, 1.5f}}, oval, Color()) && solidFaces(bent));
+        RunProfile tall = oval;  // taller than wide: the half circles at top and bottom
+        tall.width = 0.2f;
+        tall.height = 0.4f;
+        Document t;
+        CHECK(buildRun(t, {{0, 0, 0}, {2, 0, 0}}, tall, Color()) && solidFaces(t));
+        CHECK(t.bounds(lo, hi) && near(hi.y(), 0.1f, 1e-3f) && near(hi.z(), 0.2f, 1e-3f));
+    }
+    {  // a duct that starts going up keeps the height vertical on the level part that follows
+        RunProfile duct;
+        duct.round = false;
+        duct.width = 0.3f;
+        duct.height = 0.2f;
+        Document d;
+        CHECK(buildRun(d, {{0, 0, 0}, {0, 0, 2}, {1, 0, 2}}, duct, Color()));
+        CHECK(solidFaces(d));
+        for (const Face& f : d.faces())
+            if (f.center.set && same(f.center.p, {1, 0, 2})) {
+                float z0 = 9, z1 = -9, y0 = 9, y1 = -9;
+                for (const Vec3& v : f.verts) {
+                    z0 = std::min(z0, v.z()), z1 = std::max(z1, v.z());
+                    y0 = std::min(y0, v.y()), y1 = std::max(y1, v.y());
+                }
+                CHECK(near(z1 - z0, 0.2f, 1e-3f) && near(y1 - y0, 0.3f, 1e-3f));
+            }
+    }
+    {  // a three-dimensional run (level, up, sideways, level again); the short 0.15 m piece gets smaller elbows
+        Document d;
+        CHECK(buildRun(d, {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {1, 1, 1}, {1, 1.15f, 1}, {1.5f, 1.15f, 1}}, pipe, Color()));
+        CHECK(solidFaces(d) && volume(d) > 0);
+    }
+    {  // a 5 cm S-jog in a 10 cm pipe: no room for elbows, so two sharp mitered corners; still a clean solid
+        Document d;
+        const std::vector<Vec3> jog{{0, 0, 0}, {1, 0, 0}, {1, 0.05f, 0}, {2, 0.05f, 0}};
+        CHECK(roundedRunPath(jog, pipe).size() == 4);
+        CHECK(buildRun(d, jog, pipe, Color()) && solidFaces(d) && near(volume(d), ring * 2.05f, 0.01f));
+    }
+    {  // a 5 cm U-bend in a 10 cm pipe would fold its inner side over itself: refused, nothing added
+        Document d;
+        CHECK(!buildRun(d, {{0, 0, 0}, {1, 0, 0}, {1, 0.05f, 0}, {0, 0.05f, 0}}, pipe, Color()));
+        CHECK(d.faces().empty());
+    }
+    {  // refused: a U-turn, a single point, no size
+        Document d;
+        CHECK(!buildRun(d, {{0, 0, 0}, {1, 0, 0}, {0.5f, 0, 0}}, pipe, Color()));
+        CHECK(!buildRun(d, {{1, 1, 1}, {1, 1, 1}}, pipe, Color()));
+        RunProfile none = pipe;
+        none.width = 0;
+        CHECK(!buildRun(d, {{0, 0, 0}, {1, 0, 0}}, none, Color()));
+        CHECK(d.faces().empty() && d.edges().empty());
+    }
+}
+
+// The Pipe and Duct tools, driven by clicks and typed values: each run grows click by click as one group named after
+// its size, on the Plumbing / HVAC layer; every click is one undo step; Esc ends the run and keeps it.
+static void testPipeAndDuctTools() {
+    View a;
+    a.setSize(1000, 700, 1.f);
+    a.setStandardView(Camera::StdView::Top);
+    const Document& d = a.document();
+
+    a.setTool("pipe");
+    enter(a, "2in pvc");  // the size and material, before the first click
+    clickAt(a, {0, 0, 0});
+    moveTo(a, {2, 0.01f, 0});
+    enter(a, "3");
+    CHECK(d.faces().size() == 18);
+    moveTo(a, {3, 1.5f, 0});
+    enter(a, "2");  // the second segment: the run is rebuilt with an elbow
+    moveTo(a, {4, 3, 0});  // the mouse off to the side: the axis key alone decides the direction
+    a.keyPress(Key::Up);  // then straight up 1.5 m (blue lock)
+    enter(a, "1.5");
+    a.cancelCurrent();
+    std::vector<int> groups = d.existingGroups();
+    CHECK(groups.size() == 1);
+    const int pipe = groups.empty() ? -1 : groups[0];
+    CHECK(d.groupName(pipe).rfind("Pipe ", 0) == 0 && d.groupName(pipe).find("pvc") != std::string::npos);
+    CHECK(d.groupNames().size() == 1);  // the run's earlier versions leave no names behind
+    const Layer* plumbing = d.layer(d.groupLayer(pipe));
+    CHECK(plumbing && plumbing->name == "Plumbing");
+    CHECK(solidFaces(d, pipe));
+    Vec3 lo, hi;
+    // flat ends at (0,0,0) and (3,2,1.5); elsewhere the pipe reaches its radius (1 in) past the path
+    CHECK(d.groupBounds(pipe, lo, hi) && same(lo, {0, -0.0254f, -0.0254f}) && same(hi, {3.0254f, 2.0254f, 1.5f}));
+    for (const Face& f : d.faces()) CHECK(f.color.r == 236 && f.color.g == 236);  // PVC white
+
+    a.undo();  // the vertical segment goes; the level L stays
+    groups = d.existingGroups();
+    CHECK(groups.size() == 1 && d.groupBounds(groups[0], lo, hi) && hi.z() < 0.1f);
+    a.redo();
+
+    // A rectangular duct starting at the pipe's top end is a separate run (and group) on the HVAC layer.
+    a.setTool("duct");
+    enter(a, "300mm,200mm");
+    a.setStandardView(Camera::StdView::Top);
+    clickAt(a, {5, 0, 0});
+    moveTo(a, {5, 3, 0});
+    enter(a, "3");
+    moveTo(a, {7, 3, 0});
+    enter(a, "2");
+    a.valueEnter();  // Enter with nothing typed ends the run
+    groups = d.existingGroups();
+    CHECK(groups.size() == 2);
+    const int duct = groups.size() == 2 ? groups[1] : -1;
+    CHECK(d.groupName(duct).rfind("Duct ", 0) == 0);
+    const Layer* hvac = d.layer(d.groupLayer(duct));
+    CHECK(hvac && hvac->name == "HVAC");
+    CHECK(solidFaces(d, duct));
+    CHECK(d.groupBounds(duct, lo, hi) && near(lo.z(), -0.1f, 1e-3f) && near(hi.z(), 0.1f, 1e-3f) && near(hi.x(), 7, 1e-3f));
+
+    // A round duct: one number, typed straight after Esc ended the last run (the size box is ready again)
+    a.cancelCurrent();
+    enter(a, "250mm");
+    clickAt(a, {0, -3, 0});
+    moveTo(a, {2, -3, 0});
+    enter(a, "2");
+    a.cancelCurrent();
+    CHECK(d.existingGroups().size() == 3);
+    CHECK(d.groupName(d.existingGroups().back()).rfind("Round duct ", 0) == 0);
+
+    // A flat oval duct: "400x200mm oval" (the unit once, after the second number, counts for both)
+    enter(a, "400x200mm oval");
+    clickAt(a, {0, -6, 0});
+    moveTo(a, {2, -6, 0});
+    enter(a, "2");
+    a.cancelCurrent();
+    CHECK(d.existingGroups().size() == 4);
+    const int ovalDuct = d.existingGroups().back();
+    CHECK(d.groupName(ovalDuct) == "Oval duct 400 mm x 200 mm");
+    CHECK(solidFaces(d, ovalDuct) && d.groupBounds(ovalDuct, lo, hi) && near(lo.y(), -6.2f, 1e-3f) &&
+          near(hi.z(), 0.1f, 1e-3f) && near(hi.x(), 2, 1e-3f));
+
+    // Typed duct sizes in a feet/inch model: bare numbers are inches, "x" between them, a shape word after.
+    {
+        setCurrentUnit(Unit::FeetInches);
+        View s;
+        s.setSize(1000, 700, 1.f);
+        s.setTool("duct");
+        struct Case {
+            const char* text;
+            const char* name;  // the run's name ("" = refused)
+        };
+        const Case cases[] = {
+            {"10x8", "Duct 10\" x 8\""},          {"20 x 10", "Duct 20\" x 10\""},
+            {"20X10", "Duct 20\" x 10\""},        {"12,8", "Duct 12\" x 8\""},
+            {"8", "Round duct 8\""},              {"8 round", "Round duct 8\""},
+            {"\xC3\xB8" "6", "Round duct 6\""},   {"16x8 oval", "Oval duct 16\" x 8\""},
+            {"16x8 flat oval", "Oval duct 16\" x 8\""}, {"300x200mm", "Duct 11 13/16\" x 7 7/8\""},
+            {"12 square", "Duct 12\" x 12\""},     {"10x8 round", ""},
+            {"12 oval", ""},                       {"10x8x6", ""},
+            {"pink", ""},                          {"10x8 oval round", ""},
+        };
+        s.setStandardView(Camera::StdView::Top);
+        float y = 0;
+        for (const Case& c : cases) {
+            enter(s, "1x1");  // a known size first: a refused size leaves it in place
+            enter(s, c.text);
+            clickAt(s, {0, y, 0});
+            moveTo(s, {1, y + 0.01f, 0});
+            enter(s, "3");
+            s.cancelCurrent();
+            y += 0.5f;
+            const std::vector<int> g = s.document().existingGroups();
+            const std::string got = g.empty() ? "" : s.document().groupName(g.back());
+            const std::string want = *c.name ? c.name : "Duct 1\" x 1\"";
+            CHECK(got == want);
+            if (got != want) std::printf("  duct size \"%s\" -> %s, want %s\n", c.text, got.c_str(), want.c_str());
+        }
+        setCurrentUnit(Unit::Meters);
+    }
+
+    // Switching tools closes the size box: digits typed into the Line tool afterwards are not a pipe size.
+    a.setTool("pipe");
+    a.setTool("select");
+    CHECK(!a.valueActive());
+
+    // The session replays to the same model.
+    View b;
+    CHECK(replayCommands(b, a.commandLog().text()).ok);
+    CHECK(sameDoc(a.document(), b.document()));
+}
+
+
+// See Through (right-click on a group): its faces are flagged and drawn half transparent; the flag is undone, saved,
+// copied with the group, inherited by what the group sits in, and replays.
+static void testSeeThrough() {
+    setCurrentUnit(Unit::Meters);
+    View a;
+    a.setSize(900, 600, 1.f);
+    a.setStandardView(Camera::StdView::Top);
+    for (int x : {200, 500}) {  // two boxes
+        a.setTool("rectangle");
+        click(a, x, 250);
+        click(a, x + 120, 350);
+        a.setTool("pushpull");
+        click(a, x + 60, 300);
+        type(a, "1");
+        a.valueEnter();
+    }
+    const Document& d = a.document();
+    a.setTool("select");
+    a.mouseTripleClick(IPoint(560, 300), Modifiers());
+    a.groupSelection();
+    const std::vector<int> sel = d.selectedGroups();
+    CHECK(sel.size() == 1);
+    const int box = sel.empty() ? -1 : sel[0];
+    auto count = [&](bool see) {
+        int n = 0;
+        for (const Face& f : d.faces()) n += f.seeThrough == see && d.rootGroup(f.group) == box;
+        return n;
+    };
+    const int boxFaces = count(false);
+    CHECK(boxFaces >= 6);
+
+    a.seeThroughSelection(true);
+    CHECK(d.isSeeThrough(box) && d.selectionAllSeeThrough() && count(true) == boxFaces);
+    for (const Face& f : d.faces()) CHECK(f.seeThrough == (f.group >= 0));  // the loose box stays solid
+    a.undo();
+    CHECK(!d.isSeeThrough(box) && count(true) == 0);
+    a.redo();
+    CHECK(count(true) == boxFaces);
+
+    Document loaded;  // saved and loaded
+    std::string err;
+    CHECK(deserializeDocument(serializeDocument(d), loaded, err) && loaded.isSeeThrough(box));
+    int loadedSee = 0;
+    for (const Face& f : loaded.faces()) loadedSee += f.seeThrough;
+    CHECK(loadedSee == boxFaces);
+
+    a.copySelection();  // a pasted copy is see-through too
+    a.pasteInPlace();
+    int see = 0;
+    for (const Face& f : d.faces()) see += f.seeThrough;
+    CHECK(see == 2 * boxFaces);
+    a.undo();
+
+    // Grouped together with the other box: the inner group keeps its look, the other box stays solid.
+    a.selectAll();
+    a.groupSelection();
+    see = 0;
+    int solid = 0;
+    for (const Face& f : d.faces()) (f.seeThrough ? see : solid) += 1;
+    CHECK(see == boxFaces && solid == boxFaces);
+    a.undo();
+
+    a.selectNone();
+    click(a, 560, 300);
+    a.seeThroughSelection(false);  // Solid again
+    CHECK(!d.isSeeThrough(box) && count(true) == 0);
+
+    View b;
+    CHECK(replayCommands(b, a.commandLog().text()).ok);
+    CHECK(serializeDocument(b.document()) == serializeDocument(d));
+}
+
+static void testDimensionToolAndFlip() {
+    View a;
+    a.setSize(1000, 700, 1.f);
+    a.setStandardView(Camera::StdView::Top);
+    const Document& d = a.document();
+
+    a.setTool("rectangle");  // a 4 x 2 m rectangle at the origin
+    clickAt(a, {0, 0, 0});
+    enter(a, "4,2");
+    CHECK(d.faces().size() == 1);
+
+    // Two points, then the offset with the mouse: seen from above the dimension line lies on the ground.
+    a.setTool("dimension");
+    clickAt(a, {0, 0, 0});
+    clickAt(a, {4, 0, 0});
+    moveTo(a, {2, -1, 0});
+    CHECK(a.toolBusy());
+    clickAt(a, {2, -1, 0});
+    CHECK(d.dimensions().size() == 1);
+    CHECK(same(d.dimensions()[0].a, {0, 0, 0}) && same(d.dimensions()[0].b, {4, 0, 0}));
+    CHECK((d.dimensions()[0].offset - Vec3(0, -1, 0)).length() < 0.02f);
+
+    // A click on an edge away from its ends dimensions the whole edge; a typed offset places it.
+    clickAt(a, {4, 0.6f, 0});
+    moveTo(a, {5, 0.6f, 0});
+    enter(a, "0.5");
+    CHECK(d.dimensions().size() == 2);
+    CHECK(std::fabs(d.dimensions()[1].length() - 2.f) < 1e-4f);
+    CHECK(same(d.dimensions()[1].offset, {0.5f, 0, 0}));
+    CHECK(d.dimensions()[1].a.x() > 3.999f && d.dimensions()[1].b.x() > 3.999f);
+    CHECK(a.dimensionLabels().size() == 2);
+
+    // X after the first click: only the red part of a slanted distance (0,0) -> (4,2) is measured.
+    {
+        const size_t n0 = d.dimensions().size();
+        clickAt(a, {0, 0, 0});
+        a.keyPress(Key::X);
+        clickAt(a, {4, 2, 0});
+        moveTo(a, {2, -1.5f, 0});
+        clickAt(a, {2, -1.5f, 0});
+        CHECK(d.dimensions().size() == n0 + 1);
+        const Dimension& x = d.dimensions().back();
+        CHECK(x.axis == 0 && std::fabs(x.length() - 4.f) < 1e-4f);
+        CHECK(std::fabs(x.lineB().y() - x.lineA().y()) < 1e-5f);  // the line runs along red
+        // A neighbor: the far side (0,2) -> (4,2), its line placed near the first dimension's line (y = -1), snaps
+        // exactly into line with it.
+        clickAt(a, {0, 2, 0});
+        clickAt(a, {4, 2, 0});
+        moveTo(a, {2, -1.03f, 0});
+        clickAt(a, {2, -1.03f, 0});
+        CHECK(d.dimensions().size() == n0 + 2);
+        CHECK(std::fabs(d.dimensions().back().lineA().y() - d.dimensions()[0].lineA().y()) < 1e-5f);  // same line
+        // ... and with Shift it goes exactly where the cursor is.
+        clickAt(a, {0, 2, 0});
+        clickAt(a, {4, 2, 0});
+        const IPoint q = px(a, {2, -1.04f, 0});
+        a.mouseMove(q, Modifiers(unsigned(Mod::Shift)));
+        a.mouseDown(q, Modifiers(unsigned(Mod::Shift)));
+        a.mouseUp(q, Modifiers(unsigned(Mod::Shift)));
+        CHECK(d.dimensions().size() == n0 + 3);
+        CHECK(std::fabs(d.dimensions().back().offset.y() + 3.04f) < 0.02f);
+        a.undo();
+        a.undo();
+        a.undo();
+        CHECK(d.dimensions().size() == n0);
+    }
+
+    // Esc steps out of a half-made one without adding anything; undo takes the last one away.
+    clickAt(a, {0, 0, 0});
+    a.cancelCurrent();
+    CHECK(d.dimensions().size() == 2 && !a.toolBusy());
+    a.undo();
+    CHECK(d.dimensions().size() == 1);
+    a.redo();
+
+    // The Select tool picks a dimension by its text; Delete removes it.
+    a.setTool("select");
+    clickAt(a, {2, -1, 0});
+    CHECK(d.dimensions()[0].selected && d.selectedFaceCount() == 0);
+    a.deleteSelection();
+    CHECK(d.dimensions().size() == 1);
+
+    // Flip Along green: the rectangle and the dimension on its right side stay put in x and swap in y; the dimension
+    // follows the right edge because its ends sit on the rectangle's corners.
+    a.selectAll();
+    a.flipSelection(1);
+    CHECK(d.faces().size() == 1 && std::fabs(d.faces()[0].normal().z()) > 0.999f);
+    Vec3 lo, hi;
+    CHECK(d.bounds(lo, hi) && same(lo, {0, 0, 0}) && same(hi, {4, 2, 0}));
+    CHECK(std::fabs(d.dimensions()[0].length() - 2.f) < 1e-4f);
+
+    // Saved with the model, and the whole session plays back from its command log.
+    std::string err;
+    Document back;
+    CHECK(deserializeDocument(serializeDocument(d), back, err) && back.dimensions().size() == 1);
+    View b;
+    b.setSize(1000, 700, 1.f);
+    CHECK(replayCommands(b, a.commandLog().text()).ok);
+    CHECK(b.document().dimensions().size() == 1 && sameDoc(b.document(), d));
+}
+
+static void testStairTool() {
+    View a;
+    a.setSize(1000, 700, 1.f);
+    a.setStandardView(Camera::StdView::Top);
+    const Document& d = a.document();
+
+    // Width and maximum riser first, then the bottom, a typed run along red and a typed rise.
+    a.setTool("stair");
+    enter(a, "1,0.19");
+    clickAt(a, {0, 0, 0});
+    CHECK(a.toolBusy());
+    moveTo(a, {2, 0.02f, 0});  // close enough to red to snap to it
+    enter(a, "3");
+    CHECK(a.toolBusy());
+    a.valueEnter();  // Enter on an empty box ends the path
+    enter(a, "2.66");
+    CHECK(!a.toolBusy());
+    std::vector<int> groups = d.existingGroups();
+    CHECK(groups.size() == 1);
+    const int stair = groups.empty() ? -1 : groups[0];
+    CHECK(d.groupName(stair).rfind("Stair 14R ", 0) == 0);  // 2.66 / 0.19 = 14 risers
+    const Layer* layer = d.layer(d.groupLayer(stair));
+    CHECK(layer && layer->name == "Stairs");
+    CHECK(solidFaces(d, stair));
+    Vec3 lo, hi;
+    // Walking along +x the line is the stair's left side, so it reaches 1 m to the right (-y).
+    CHECK(d.groupBounds(stair, lo, hi) && same(lo, {0, -1, 0}) && (hi - Vec3(3, 0, 13 * 0.19f)).length() < 1e-4f);
+    a.undo();
+    CHECK(d.faces().empty());
+    a.redo();
+
+    // A box 2.4 m high as the upper floor: clicking its top edge sets the run and the rise in one go.
+    a.setTool("rectangle");
+    clickAt(a, {6, 0, 0});
+    enter(a, "2,1");
+    a.setTool("pushpull");
+    clickAt(a, {7, 0.5f, 0});
+    enter(a, "2.4");
+    a.setStandardView(Camera::StdView::Iso);
+    a.zoomExtents();
+    a.setTool("stair");
+    a.keyPress(Key::Control);  // the line through the stair's middle
+    clickAt(a, {4, 0.5f, 0});
+    clickAt(a, {6, 0.5f, 2.4f});  // the midpoint of the box's top front edge
+    groups = d.existingGroups();
+    CHECK(groups.size() == 2);  // the first stair and the new one (the box is loose geometry)
+    int second = -1;
+    for (int g : groups)
+        if (d.groupName(g).rfind("Stair 13R ", 0) == 0) second = g;  // 2.4 m / 0.19 = 12.6: 13 risers
+    CHECK(second >= 0);
+    CHECK(d.groupBounds(second, lo, hi) && same(lo, {4, 0, 0}) && same(hi, {6, 1, 2.4f * 12 / 13}));
+
+    // An L by clicks: the bottom, a corner, the end (a second click on it ends the path), then the typed rise. The
+    // path runs through the stair's middle (Ctrl above).
+    a.setStandardView(Camera::StdView::Top);
+    a.zoomExtents();
+    clickAt(a, {10, -4, 0});
+    clickAt(a, {14, -4, 0});
+    clickAt(a, {14, -1, 0});
+    CHECK(a.toolBusy());
+    clickAt(a, {14, -1, 0});
+    enter(a, "3");
+    CHECK(!a.toolBusy());
+    int lstair = -1;
+    for (int g : d.existingGroups())
+        if (d.groupParent(g) < 0 && d.groupName(g).rfind("Stair 16R ", 0) == 0) lstair = g;
+    CHECK(lstair >= 0 && d.groupName(lstair).find(" L") != std::string::npos);
+    int parts = 0;
+    for (int g : d.existingGroups()) parts += d.groupParent(g) == lstair;
+    CHECK(parts == 3);  // two flights and the landing
+    CHECK(d.groupBounds(lstair, lo, hi) && same(lo, {10, -4.5f, 0}) && same({hi.x(), hi.y(), 0}, {14.5f, -1, 0}));
+
+    // The session plays back from its log.
+    View b;
+    b.setSize(1000, 700, 1.f);
+    CHECK(replayCommands(b, a.commandLog().text()).ok && sameDoc(b.document(), d));
+}
+
+static void testPlaceDesignedStair() {
+    View a;
+    a.setSize(1000, 700, 1.f);
+    a.setStandardView(Camera::StdView::Top);
+    const Document& d = a.document();
+    StairDesign design;
+    design.shape = StairShape::L;
+    design.rise = 2.7432f;
+    a.stairSettings().design = design;
+    CHECK(a.placeStair(a.stairSettings().design));
+    CHECK(a.toolId() == "place");
+    clickAt(a, {2, 1, 0});
+    CHECK(a.toolId() == "select");  // back to Select after the click
+    const std::vector<int> groups = d.existingGroups();
+    int stair = -1, parts = 0;
+    for (int g : groups) {
+        if (d.groupParent(g) < 0) stair = g;
+        else ++parts;
+    }
+    const std::string name = stair >= 0 ? d.groupName(stair) : std::string();
+    CHECK(parts == 3 && name.rfind("Stair 14R ", 0) == 0 && name.size() > 2 && name.substr(name.size() - 2) == " L");
+    const Layer* layer = d.layer(d.groupLayer(stair));
+    CHECK(layer && layer->name == "Stairs");
+    Vec3 lo, hi;
+    CHECK(d.groupBounds(stair, lo, hi) && same(lo, {2, 1 - 0.9144f, 0}));
+
+    StairDesign bad = design;
+    bad.firstFlightRisers = 1;
+    CHECK(!a.placeStair(bad) && a.toolId() == "select");
+
+    View b;  // the placing plays back from the log
+    b.setSize(1000, 700, 1.f);
+    b.setStandardView(Camera::StdView::Top);
+    CHECK(replayCommands(b, a.commandLog().text()).ok && sameDoc(b.document(), d));
+}
+
 int main() {
+    testPlaceDesignedStair();
+    testStairTool();
+    testDimensionToolAndFlip();
+    testSeeThrough();
+    testRunGeometry();
+    testPipeAndDuctTools();
     testGableOnSideWall();
+    testAxisKeyFollowsPointer();
     testTinyHouse();
     testSketchUpTools();
     testDrawOnGroupStaysOutside();
@@ -868,6 +1825,14 @@ int main() {
     testPaintSelection();
     testRectangleAcrossOpening();
     testPlacePart();
+    testMoveRotationGrips();
+    testGripTurnsGroupedPost();
+    testLogFromNewReplaysAlone();
+    testMoveCopyAndRepeat();
+    testMoveClosesTinyGap();
+    testCopySnapsToOriginal();
+    testZoomStopsAtCorner();
+    testPushPullSnapsOutsideOpenGroup();
     View a;
     a.setSize(900, 600, 1.f);
     a.setStandardView(Camera::StdView::Top);

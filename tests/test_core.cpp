@@ -9,7 +9,9 @@
 #include "core/Picking.h"
 #include "core/Shapes.h"
 #include "core/FillArea.h"
+#include "core/Stairs.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -588,6 +590,25 @@ static void testUnits() {
     CHECK(formatLength(0.0254f * 3.f) == "3.0\"");
     CHECK(formatLength(0.3048f * 2 - 0.0001f) == "2' 0.0\"" || formatLength(0.3048f * 2 - 0.0001f) == "1' 11.9\"");
     CHECK(formatLength(-0.3048f) == "-1' 0.0\"");
+    CHECK(formatSize(0.0254f * 0.75f) == "3/4\"" && formatSize(0.0254f * 1.25f) == "1 1/4\"");
+    CHECK(formatSize(0.0254f * 16) == "16\"" && formatSize(0.0254f * 3 / 16) == "3/16\"");
+    {  // typed pipe/duct sizes: a bare number is inches in a feet/inch model, millimeters in a metric one
+        double m = 0;
+        CHECK(parseTradeSize("3/4", m) && near(float(m), 0.01905f));
+        CHECK(parseTradeSize("16", m) && near(float(m), 0.4064f));
+        CHECK(parseTradeSize("1 1/4", m) && near(float(m), 0.03175f));
+        CHECK(parseTradeSize("50mm", m) && near(float(m), 0.05f));
+        CHECK(parseTradeSize("1'", m) && near(float(m), 0.3048f));
+        CHECK(!parseTradeSize("big", m));
+    }
+    setCurrentUnit(Unit::Centimeters);
+    CHECK(formatSize(0.3f) == "300 mm" && formatSize(0.0254f) == "25 mm");
+    {
+        double m = 0;
+        CHECK(parseTradeSize("300", m) && near(float(m), 0.3f));
+        CHECK(parseTradeSize("12in", m) && near(float(m), 0.3048f));
+    }
+    setCurrentUnit(Unit::FeetInches);
     CHECK(unitById("ft") && unitById("ft")->unit == Unit::Feet && !unitById("nope"));
     setCurrentUnit(Unit::Meters);
     CHECK(linearStep() == 0.1f && gridStep() == 0.5f);
@@ -1951,6 +1972,62 @@ static void testRotate() {
     CHECK(near(lo.x(), -2.f) && near(hi.x(), 0.f) && near(lo.y(), 0.f) && near(hi.y(), 2.f));  // swung to x in [-2,0]
 }
 
+static void testSelectionAxes() {
+    // A "2x4": 3 long along X, 0.4 along Y, 0.1 thick. Square to the world: no local axes of its own.
+    Document b;
+    b.addFace(makeRectangle(DrawPlane::horizontal(0), Vec3(0, 0, 0), 3, 0.4f));
+    b.extrudeFace(0, 0.1f);
+    b.selectConnectedFace(0, false);
+    Vec3 axes[3];
+    CHECK(!b.selectionAxes(axes));
+
+    // Turn it 30 degrees about Z, then 40 about the board's own length: its local axes follow it.
+    const Vec3 len = Vec3(std::cos(0.5235988f), std::sin(0.5235988f), 0.f);
+    b.rotateSelected(Vec3(0, 0, 0), Vec3(0, 0, 1), 30.f);
+    b.rotateSelected(Vec3(0, 0, 0), len, 40.f);
+    CHECK(b.selectionAxes(axes));
+    CHECK(nearlyEqual(axes[0], len));                                    // local X: along the board
+    CHECK(near(std::fabs(Vec3::dotProduct(axes[0], axes[1])), 0.f));     // square to each other
+    CHECK(near(std::fabs(Vec3::dotProduct(axes[0], axes[2])), 0.f));
+    CHECK(near(std::fabs(Vec3::dotProduct(axes[1], axes[2])), 0.f));
+    CHECK(axes[2].z() > 0.7f);                                           // local Z: still mostly up
+    // Rotating about a local axis keeps the board's other axes square to it: about local Z by 90
+    // turns the length onto the old local Y.
+    const Vec3 oldY = axes[1];
+    b.rotateSelected(Vec3(0, 0, 0), axes[2], 90.f);
+    Vec3 after[3];
+    CHECK(b.selectionAxes(after));
+    CHECK(near(std::fabs(Vec3::dotProduct(after[0], oldY)), 1.f) || near(std::fabs(Vec3::dotProduct(after[1], oldY)), 1.f));
+
+    // Nothing selected: no axes.
+    b.clearSelection();
+    CHECK(!b.selectionAxes(axes));
+
+    // Group boxes: a grouped 2x4 square to the world keeps the world box; turned off every plane, its box turns
+    // with it and stays 3 x 0.4 x 0.1.
+    Document g;
+    g.addFace(makeRectangle(DrawPlane::horizontal(0), Vec3(0, 0, 0), 3, 0.4f));
+    g.extrudeFace(0, 0.1f);
+    g.selectConnectedFace(0, false);
+    CHECK(g.groupSelected());
+    const int id = g.faces()[0].group;
+    Vec3 ax[3], lo, hi;
+    g.groupBox(id, ax, lo, hi);
+    CHECK(nearlyEqual(ax[0], Vec3(1, 0, 0)) && nearlyEqual(ax[2], Vec3(0, 0, 1)));
+    CHECK(nearlyEqual(hi - lo, Vec3(3, 0.4f, 0.1f)));
+    g.rotateSelected(Vec3(0, 0, 0), Vec3(0, 0, 1), 30.f);
+    g.rotateSelected(Vec3(0, 0, 0), len, 40.f);
+    g.groupBox(id, ax, lo, hi);
+    CHECK(nearlyEqual(ax[0], len));
+    CHECK(nearlyEqual(hi - lo, Vec3(3, 0.4f, 0.1f)));
+    // The selection gets the same box (the Move tool's rotation grips sit on it).
+    Vec3 sax[3], slo, shi;
+    CHECK(g.selectionBox(sax, slo, shi));
+    CHECK(nearlyEqual(sax[0], len) && nearlyEqual(shi - slo, Vec3(3, 0.4f, 0.1f)));
+    g.clearSelection();
+    CHECK(!g.selectionBox(sax, slo, shi));
+}
+
 static void testPointOnEdge() {
     Document d;
     d.addEdge(Vec3(0, 0, 0), Vec3(4, 0, 0));
@@ -2652,7 +2729,352 @@ static void testPushThroughRemovesBox() {
     }
 }
 
+// Triple-click on an edge (selectEdge + selectConnected) takes the whole box: its surfaces as well as its lines.
+static void testSelectConnectedFromEdge() {
+    Document d;
+    const Vec3 p[8] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 2}, {1, 0, 2}, {1, 1, 2}, {0, 1, 2}};
+    const int q[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 4, 7, 3}, {1, 2, 6, 5}};
+    for (const auto& f : q) {
+        Face face;
+        for (int i : f) face.verts.push_back(p[i]);
+        d.addFace(face);
+    }
+    d.addEdge(Vec3(5, 5, 0), Vec3(6, 5, 0));  // a separate line: not connected
+    int vertical = -1;
+    for (size_t i = 0; i < d.edges().size(); ++i)
+        if (nearlyEqual(d.edges()[i].a, p[0]) && nearlyEqual(d.edges()[i].b, p[4])) vertical = int(i);
+        else if (nearlyEqual(d.edges()[i].a, p[4]) && nearlyEqual(d.edges()[i].b, p[0])) vertical = int(i);
+    CHECK(vertical >= 0);
+    d.selectEdge(vertical, false);
+    d.selectConnected();
+    CHECK(d.selectedFaceCount() == 6 && d.selectedEdgeCount() == 12);
+}
+
+// Two loose solids touching (a sheet laid on a block, flush along one edge so they share that line): select
+// connected takes both, solidAt / selectSolidOnly pick out just the one under the cursor.
+static void testSolidAtTouchingSolids() {
+    Document d;
+    auto box = [&](const Vec3& lo, const Vec3& hi) {
+        const Vec3 p[8] = {{lo.x(), lo.y(), lo.z()}, {hi.x(), lo.y(), lo.z()}, {hi.x(), hi.y(), lo.z()}, {lo.x(), hi.y(), lo.z()},
+                           {lo.x(), lo.y(), hi.z()}, {hi.x(), lo.y(), hi.z()}, {hi.x(), hi.y(), hi.z()}, {lo.x(), hi.y(), hi.z()}};
+        const int q[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 4, 7, 3}, {1, 2, 6, 5}};
+        for (const auto& f : q) {
+            Face face;
+            for (int i : f) face.verts.push_back(p[i]);
+            d.addFace(face);
+        }
+    };
+    box(Vec3(0, 0, 0), Vec3(1, 1, 1));        // the block: faces 0..5
+    box(Vec3(0, 0, 1), Vec3(1, 2, 1.1f));     // the sheet on it, sharing the block's top front edge: faces 6..11
+    const std::vector<int> sheet = d.solidAt(7), block = d.solidAt(2);
+    CHECK(sheet == std::vector<int>({6, 7, 8, 9, 10, 11}));
+    CHECK(block == std::vector<int>({0, 1, 2, 3, 4, 5}));
+    d.selectFace(7, false);
+    d.selectConnected();
+    CHECK(d.selectedFaceCount() == 12);
+    CHECK(d.selectSolidOnly(7));
+    CHECK(d.selectedFaceCount() == 6 && d.selectedEdgeCount() == 12);
+    for (const Face& f : d.faces())
+        if (f.selected)
+            for (const Vec3& v : f.verts) CHECK(v.z() >= 1.f - 1e-5f);
+    // An open surface is no solid.
+    Document open;
+    Face lone;
+    lone.verts = {Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(1, 1, 0)};
+    open.addFace(lone);
+    CHECK(open.solidAt(0).empty());
+}
+
+static void testDimensions() {
+    Document d;
+    CHECK(d.addDimension(Vec3(1, 1, 0), Vec3(1, 1, 0), Vec3(0, 1, 0)) == -1);  // measures nothing
+    // The part of the offset along the measured line is dropped.
+    CHECK(d.addDimension(Vec3(0, 0, 0), Vec3(2, 0, 0), Vec3(0.3f, -0.5f, 0)) == 0);
+    const Dimension& dm = d.dimensions()[0];
+    CHECK(near(dm.length(), 2.f) && nearlyEqual(dm.offset, Vec3(0, -0.5f, 0)));
+    CHECK(nearlyEqual(dm.textPoint(), Vec3(1, -0.5f, 0)));
+
+    // Saved and read back.
+    std::string err;
+    Document back;
+    CHECK(deserializeDocument(serializeDocument(d), back, err));
+    CHECK(back.dimensions().size() == 1 && nearlyEqual(back.dimensions()[0].b, Vec3(2, 0, 0)) &&
+          nearlyEqual(back.dimensions()[0].offset, Vec3(0, -0.5f, 0)));
+
+    // Along one axis: only the x part of a slanted distance; the line runs along x from a's extension line.
+    {
+        Document ax;
+        CHECK(ax.addDimension(Vec3(0, 0, 0), Vec3(0, 3, 1), Vec3(0, -1, 0), 0) == -1);  // no x part
+        CHECK(ax.addDimension(Vec3(0, 0, 0), Vec3(3, 2, 1), Vec3(0.4f, -1, 0), 0) == 0);
+        const Dimension& x = ax.dimensions()[0];
+        CHECK(x.axis == 0 && near(x.length(), 3.f) && nearlyEqual(x.offset, Vec3(0, -1, 0)));
+        CHECK(nearlyEqual(x.lineA(), Vec3(0, -1, 0)) && nearlyEqual(x.lineB(), Vec3(3, -1, 0)));
+        CHECK(ax.addDimension(Vec3(3, 0, 0), Vec3(1, 0, 2), Vec3(1, 0, 0), 2) == 1);  // a height, measured downward
+        CHECK(near(ax.dimensions()[1].length(), 2.f) && nearlyEqual(ax.dimensions()[1].lineB(), Vec3(4, 0, 2)));
+        Document axBack;
+        CHECK(deserializeDocument(serializeDocument(ax), axBack, err));
+        CHECK(axBack.dimensions().size() == 2 && axBack.dimensions()[0].axis == 0 && axBack.dimensions()[1].axis == 2 &&
+              nearlyEqual(axBack.dimensions()[0].lineB(), Vec3(3, -1, 0)));
+        // Moved with the selection it stays an x dimension; turned a quarter about z it becomes a y dimension.
+        ax.selectDimension(0, false);
+        ax.translateSelected(Vec3(1, 1, 0));
+        CHECK(ax.dimensions()[0].axis == 0 && near(ax.dimensions()[0].length(), 3.f));
+        ax.rotateSelected(Vec3(0, 0, 0), Vec3(0, 0, 1), 90.f);
+        CHECK(ax.dimensions()[0].axis == 1 && near(ax.dimensions()[0].length(), 3.f));
+    }
+
+    // An end point follows the geometry under it: moving one line drags the end it shares with the dimension.
+    d.addEdge(Vec3(0, 0, 0), Vec3(2, 0, 0));
+    d.addEdge(Vec3(2, 0, 0), Vec3(2, 1, 0));
+    d.selectEdge(1, false);
+    CHECK(!d.dimensions()[0].selected);
+    d.translateSelected(Vec3(1, 0, 0));
+    CHECK(nearlyEqual(d.dimensions()[0].a, Vec3(0, 0, 0)) && nearlyEqual(d.dimensions()[0].b, Vec3(3, 0, 0)));
+    CHECK(near(d.dimensions()[0].offset.length(), 0.5f));
+    d.clearSelection();
+
+    // A selected dimension moves and turns whole, its offset with it.
+    d.selectDimension(0, false);
+    CHECK(d.hasSelection() && d.selectedDimensionCount() == 1);
+    d.rotateSelected(Vec3(0, 0, 0), Vec3(0, 0, 1), 90.f);
+    CHECK(nearlyEqual(d.dimensions()[0].b, Vec3(0, 3, 0)) && nearlyEqual(d.dimensions()[0].offset, Vec3(0.5f, 0, 0)));
+
+    // Copy, then delete.
+    d.duplicateSelected(Vec3(0, 0, 1));
+    CHECK(d.dimensions().size() == 2 && !d.dimensions()[0].selected && d.dimensions()[1].selected);
+    CHECK(nearlyEqual(d.dimensions()[1].a, Vec3(0, 0, 1)));
+    CHECK(d.eraseSelected() == 1 && d.dimensions().size() == 1);
+
+    // Picked by its line or its text.
+    Ray r;
+    r.o = Vec3(0.5f, 1.5f, 10);
+    r.d = Vec3(0, 0, -1);
+    CHECK(pickDimension(d, r, 0.001f) == 0);
+    r.o = Vec3(3, 1.5f, 10);
+    CHECK(pickDimension(d, r, 0.001f) == -1);
+
+    // A selection box that touches the dimension line chooses it.
+    d.clearSelection();
+    auto top = [](const Vec3& p, float& x, float& y) {
+        x = p.x();
+        y = p.y();
+        return true;
+    };
+    d.selectInRect(top, {0.4f, 1.4f, 0.6f, 1.6f}, /*crossing=*/true, false);
+    CHECK(d.dimensions()[0].selected);
+    d.clear();
+    CHECK(d.dimensions().empty());
+}
+
+static void testFlip() {
+    // A triangular prism off the origin: Flip Along red mirrors it inside the same box, and stays a closed solid
+    // with its faces pointing out.
+    Document d;
+    Face tri;
+    tri.verts = {Vec3(1, 0, 0), Vec3(3, 0, 0), Vec3(1, 1, 0)};
+    if (tri.normal().z() > 0.f) std::reverse(tri.verts.begin(), tri.verts.end());  // bottom face points down
+    d.addFace(tri);
+    d.extrudeFace(0, 1.f);
+    CHECK(d.faces().size() == 5);
+    d.addDimension(Vec3(1, 0, 0), Vec3(3, 0, 0), Vec3(0, -0.5f, 0));
+    d.selectAll();
+    d.selectDimension(0, true);
+    Vec3 lo0, hi0;
+    CHECK(d.bounds(lo0, hi0));
+    CHECK(!d.flipSelected(3));
+    CHECK(d.flipSelected(0));
+    Vec3 lo, hi;
+    CHECK(d.bounds(lo, hi) && nearlyEqual(lo, lo0) && nearlyEqual(hi, hi0));
+    bool corner = false, oldCorner = false;  // the right angle went from x = 1 to x = 3
+    for (const Edge& e : d.edges()) {
+        corner = corner || nearlyEqual(e.a, Vec3(3, 1, 0)) || nearlyEqual(e.b, Vec3(3, 1, 0));
+        oldCorner = oldCorner || nearlyEqual(e.a, Vec3(1, 1, 0)) || nearlyEqual(e.b, Vec3(1, 1, 0));
+    }
+    CHECK(corner && !oldCorner);
+    Vec3 mid(0, 0, 0);
+    int n = 0;
+    for (const Face& f : d.faces())
+        for (const Vec3& v : f.verts) mid += v, ++n;
+    mid = mid / float(n);
+    for (const Face& f : d.faces()) {
+        Vec3 c(0, 0, 0);
+        for (const Vec3& v : f.verts) c += v;
+        c = c / float(f.verts.size());
+        CHECK(Vec3::dotProduct(f.normal(), c - mid) > 0.f);
+    }
+    // The dimension came along: it still measures the 2 m side, now from x = 3 to x = 1.
+    CHECK(nearlyEqual(d.dimensions()[0].a, Vec3(3, 0, 0)) && nearlyEqual(d.dimensions()[0].b, Vec3(1, 0, 0)));
+    CHECK(nearlyEqual(d.dimensions()[0].offset, Vec3(0, -0.5f, 0)));
+    // Flip along blue: top and bottom swap, still in the same box.
+    CHECK(d.flipSelected(2) && d.bounds(lo, hi) && nearlyEqual(lo, lo0) && nearlyEqual(hi, hi0));
+    d.clearSelection();
+    CHECK(!d.flipSelected(1));  // nothing selected
+}
+
+// Volume enclosed by the faces (divergence theorem over each face's triangle fan): positive when they point out.
+static float signedVolume(const Document& d) {
+    double v = 0;
+    for (const Face& f : d.faces())
+        for (size_t k = 1; k + 1 < f.verts.size(); ++k)
+            v += double(Vec3::dotProduct(f.verts[0], Vec3::crossProduct(f.verts[k], f.verts[k + 1]))) / 6.0;
+    return float(v);
+}
+
+static void testStairs() {
+    // 2.7 m floor to floor with risers up to 7 3/4": 14 risers, 13 treads over a 3.25 m run.
+    StairLayout l = stairLayout(3.25f, 2.7f, 0.1969f);
+    CHECK(l.risers == 14 && l.treads() == 13 && near(l.riser, 2.7f / 14) && near(l.tread, 0.25f));
+    CHECK(stairLayout(3.f, 0.19f, 0.2f).risers == 2);   // never fewer than 2 risers
+    CHECK(stairLayout(3.f, 0.4f, 0.2f).risers == 2);    // exactly the maximum: no extra riser
+    CHECK(stairLayout(0.f, 1.f, 0.2f).risers == 0 && stairLayout(1.f, 0.f, 0.2f).risers == 0);
+
+    for (StairAlign align : {StairAlign::Left, StairAlign::Center, StairAlign::Right}) {
+        Document d;
+        StairSpec s;
+        s.base = Vec3(1, 2, 0.5f);
+        s.dir = Vec3(0, 1, 0);  // walking up along green
+        s.run = 3.25f;
+        s.rise = 2.7f;
+        s.width = 1.f;
+        s.maxRiser = 0.1969f;
+        s.align = align;
+        CHECK(buildStair(d, s, Color::rgb(1, 2, 3)));
+        CHECK(d.faces().size() == size_t(2 + 13 * 4));
+        // Closed and pointing out: its volume is that of the steps, sum of T * w * (i+1) R.
+        const float T = 0.25f, R = 2.7f / 14;
+        CHECK(std::fabs(signedVolume(d) - T * 1.f * R * 13 * 14 / 2) < 1e-3f);
+        Vec3 lo, hi;
+        CHECK(d.bounds(lo, hi));
+        CHECK(near(lo.y(), 2.f) && near(hi.y(), 5.25f) && near(lo.z(), 0.5f) && near(hi.z(), 0.5f + 13 * R, 1e-3f));
+        // Walking along +y, left is -x.
+        const float x0 = align == StairAlign::Left ? 1.f : align == StairAlign::Center ? 0.5f : 0.f;
+        CHECK(near(lo.x(), x0) && near(hi.x(), x0 + 1.f));
+        // No line on the stepped sides between the steps: nothing vertical from the floor at a riser.
+        for (const Edge& e : d.edges())
+            CHECK(!(near(e.a.y(), e.b.y()) && near(e.a.y(), 2.25f) && std::fabs(e.a.z() - e.b.z()) > 1e-3f &&
+                    std::min(e.a.z(), e.b.z()) < 0.5f + 1e-4f));
+    }
+    Document none;
+    StairSpec bad;
+    CHECK(!buildStair(none, bad, Color()) && none.faces().empty());  // no run, no rise
+}
+
+static void testStairLandings() {
+    auto specFor = [](std::vector<Vec3> path) {
+        StairSpec s;
+        s.path = std::move(path);
+        s.rise = 3.f;
+        s.width = 1.f;
+        s.maxRiser = 0.19f;
+        s.align = StairAlign::Center;
+        return s;
+    };
+    // L: 4 m along red, a corner, 3 m along green. 16 risers; 14 treads shared 8 + 6 by the runs 3.5 and 2.5.
+    {
+        const StairSpec s = specFor({Vec3(0, 0, 0), Vec3(4, 0, 0), Vec3(4, 3, 0)});
+        const StairPlan p = planStair(s);
+        CHECK(p.ok() && p.risers == 16 && p.flights.size() == 2 && p.landings.size() == 1);
+        const float R = 3.f / 16;
+        CHECK(near(p.riser, R) && p.flights[0].treads == 8 && p.flights[1].treads == 6);
+        CHECK(near(p.flights[0].run, 3.5f) && near(p.flights[1].run, 2.5f));
+        CHECK(nearlyEqual(p.flights[1].start, Vec3(4, 0.5f, 9 * R)) && nearlyEqual(p.flights[1].dir, Vec3(0, 1, 0)));
+        CHECK(near(p.landings[0].top, 9 * R));
+        Vec3 lo(1e9f, 1e9f, 0), hi(-1e9f, -1e9f, 0);
+        for (const Vec3& c : p.landings[0].outline)
+            lo = Vec3(std::min(lo.x(), c.x()), std::min(lo.y(), c.y()), 0), hi = Vec3(std::max(hi.x(), c.x()), std::max(hi.y(), c.y()), 0);
+        CHECK(nearlyEqual(lo, Vec3(3.5f, -0.5f, 0)) && nearlyEqual(hi, Vec3(4.5f, 0.5f, 0)));
+        // One group per flight and landing, each a closed solid pointing out.
+        Document d;
+        CHECK(buildStair(d, s, Color::rgb(1, 2, 3)));
+        CHECK(d.existingGroups().size() == 3 && d.groupNames().size() == 3);
+        const float T1 = 3.5f / 8, T2 = 2.5f / 6, H = 9 * R;
+        const float v = T1 * R * 8 * 9 / 2 + T2 * (6 * H + R * 21) + 1.f * 1.f * H;
+        CHECK(std::fabs(signedVolume(d) - v) < 1e-3f);
+        Vec3 blo, bhi;
+        CHECK(d.bounds(blo, bhi) && nearlyEqual(blo, Vec3(0, -0.5f, 0)) && near(bhi.x(), 4.5f) && near(bhi.y(), 3.f));
+    }
+    // U: out 4 m, a short leg across, back 4 m: the corners join into one half landing the width of both flights.
+    {
+        const StairSpec s = specFor({Vec3(0, 0, 0), Vec3(4, 0, 0), Vec3(4, 1.2f, 0), Vec3(0, 1.2f, 0)});
+        const StairPlan p = planStair(s);
+        CHECK(p.ok() && p.flights.size() == 2 && p.landings.size() == 1);
+        CHECK(nearlyEqual(p.flights[1].dir, Vec3(-1, 0, 0)) && near(p.flights[1].run, 3.5f));
+        CHECK(p.flights[0].treads == 7 && p.flights[1].treads == 7);  // equal runs, equal shares
+        Vec3 lo(1e9f, 1e9f, 0), hi(-1e9f, -1e9f, 0);
+        for (const Vec3& c : p.landings[0].outline)
+            lo = Vec3(std::min(lo.x(), c.x()), std::min(lo.y(), c.y()), 0), hi = Vec3(std::max(hi.x(), c.x()), std::max(hi.y(), c.y()), 0);
+        CHECK(nearlyEqual(lo, Vec3(3.5f, -0.5f, 0)) && nearlyEqual(hi, Vec3(4.5f, 1.7f, 0)));
+        Document d;
+        CHECK(buildStair(d, s, Color()) && d.existingGroups().size() == 3 && signedVolume(d) > 0.f);
+    }
+    // Straight on through a corner: a landing in the middle of a straight run.
+    {
+        const StairPlan p = planStair(specFor({Vec3(0, 0, 0), Vec3(3, 0, 0), Vec3(6, 0, 0)}));
+        CHECK(p.ok() && p.flights.size() == 2 && p.landings.size() == 1 && near(p.flights[1].start.x(), 3.5f));
+    }
+    // The path on the stair's left side: the middle runs half a width to the right, corners mitered.
+    {
+        StairSpec s = specFor({Vec3(0, 0, 0), Vec3(4, 0, 0), Vec3(4, 3, 0)});
+        s.align = StairAlign::Left;  // turning left, the path is on the inside of the turn
+        const StairPlan p = planStair(s);
+        CHECK(p.ok() && nearlyEqual(p.flights[0].start, Vec3(0, -0.5f, 0)) && near(p.flights[0].run, 4.f));
+        CHECK(near(p.flights[1].start.x(), 4.5f) && near(p.flights[1].run, 3.f));
+    }
+    // Refused: a slanted turn, a turn straight back, a first leg the landing would cover.
+    CHECK(!planStair(specFor({Vec3(0, 0, 0), Vec3(4, 0, 0), Vec3(6, 2, 0)})).ok());
+    CHECK(!planStair(specFor({Vec3(0, 0, 0), Vec3(4, 0, 0), Vec3(1, 0, 0)})).ok());
+    CHECK(!planStair(specFor({Vec3(0, 0, 0), Vec3(0.3f, 0, 0), Vec3(0.3f, 3, 0)})).ok());
+    Document none;
+    CHECK(!buildStair(none, specFor({Vec3(0, 0, 0), Vec3(4, 0, 0), Vec3(6, 2, 0)}), Color()) && none.faces().empty());
+}
+
+static void testStairDesign() {
+    StairDesign d;  // 9' floor to floor, 36" wide, risers up to 7 3/4", 10 1/2" treads
+    const float R = 2.7432f / 14, T = 0.2667f, w = 0.9144f;
+    StairDesignInfo i = designStair(d);
+    CHECK(i.ok() && i.plan.risers == 14 && near(i.plan.riser, R) && i.plan.flights.size() == 1);
+    CHECK(i.plan.flights[0].treads == 13 && near(i.plan.flights[0].tread, T));
+    // Placed by the first riser's left corner (walking up along +x): the stair is to the right of it (-y).
+    CHECK(nearlyEqual(i.lo, Vec3(0, -w, 0)) && nearlyEqual(i.hi, Vec3(13 * T, 0, 13 * R)));
+
+    d.shape = StairShape::L;  // half the risers (7) to the corner landing, then turning left
+    i = designStair(d);
+    CHECK(i.ok() && i.plan.flights.size() == 2 && i.plan.landings.size() == 1);
+    CHECK(i.plan.flights[0].treads == 6 && i.plan.flights[1].treads == 6 && near(i.plan.landings[0].top, 7 * R));
+    CHECK(near(i.plan.flights[1].tread, T) && nearlyEqual(i.plan.flights[1].dir, Vec3(0, 1, 0)));
+    CHECK(nearlyEqual(i.lo, Vec3(0, -w, 0)) && near(i.hi.x(), 6 * T + w) && near(i.hi.y(), 6 * T));
+
+    d.firstFlightRisers = 10;  // a landing near the top
+    i = designStair(d);
+    CHECK(i.ok() && i.plan.flights[0].treads == 9 && i.plan.flights[1].treads == 3 && near(i.plan.landings[0].top, 10 * R));
+    d.firstFlightRisers = 13;  // leaves the second flight one riser: refused
+    CHECK(!designStair(d).ok());
+    d.firstFlightRisers = 0;
+
+    d.shape = StairShape::U;  // turning right, a 0.6 m stairwell: one half landing across both flights and the gap
+    d.turnLeft = false;
+    d.gap = 0.6f;
+    i = designStair(d);
+    CHECK(i.ok() && i.plan.flights.size() == 2 && i.plan.landings.size() == 1);
+    CHECK(nearlyEqual(i.plan.flights[1].dir, Vec3(-1, 0, 0)) && near(i.plan.flights[1].tread, T));
+    const StairLanding& l = i.plan.landings[0];
+    CHECK(near((l.outline[1] - l.outline[0]).length() * (l.outline[3] - l.outline[0]).length(), w * (2 * w + 0.6f)));
+    CHECK(near(i.lo.y(), -2 * w - 0.6f) && near(i.hi.y(), 0.f) && near(i.lo.x(), 0.f));
+    Document doc;
+    CHECK(buildStair(doc, i.spec, Color()) && doc.existingGroups().size() == 3 && signedVolume(doc) > 0.f);
+
+    d.tread = 0.f;
+    CHECK(!designStair(d).ok());
+}
+
 int main() {
+    testSelectConnectedFromEdge();
+    testSolidAtTouchingSolids();
+    testStairs();
+    testStairLandings();
+    testStairDesign();
+    testDimensions();
+    testFlip();
     testPushThroughRemovesBox();
     testPushPullPlaneRebuild();
     testGroupsStaySeparate();
@@ -2719,6 +3141,7 @@ int main() {
     testBoxSelect();
     testVolumeSelect();
     testRotate();
+    testSelectionAxes();
     testPointOnEdge();
     std::puts("core tests passed");
     return 0;

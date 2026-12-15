@@ -51,10 +51,10 @@ std::optional<Vec3> pickVertex(const Document& doc, const Ray& ray, float pixelS
 // What a snap landed on. Grid is the fallback; the others are real features.
 // OnEdge is any point along an edge, OnFace any point on a face (both lower priority than the
 // end point / midpoint / center features).
-enum class SnapKind { None, Grid, Endpoint, Midpoint, Center, OnEdge, OnFace, OnGuide, GuidePoint };
+enum class SnapKind { None, Grid, Endpoint, Midpoint, Center, Intersection, OnEdge, OnFace, OnGuide, GuidePoint };
 inline bool isFeature(SnapKind k) {
-    return k == SnapKind::Endpoint || k == SnapKind::Midpoint || k == SnapKind::Center || k == SnapKind::OnGuide ||
-           k == SnapKind::GuidePoint || k == SnapKind::OnEdge || k == SnapKind::OnFace;
+    return k == SnapKind::Endpoint || k == SnapKind::Midpoint || k == SnapKind::Center || k == SnapKind::Intersection ||
+           k == SnapKind::OnGuide || k == SnapKind::GuidePoint || k == SnapKind::OnEdge || k == SnapKind::OnFace;
 }
 
 struct SnapPoint {
@@ -86,6 +86,9 @@ int pickGuide(const Document& doc, const Ray& ray, float pixelScale, float toler
 
 // Index of the guide point under the cursor, or -1.
 int pickGuidePoint(const Document& doc, const Ray& ray, float pixelScale, float tolerancePx = 10.f);
+
+// Index of the dimension under the cursor (near its dimension line or its text), or -1.
+int pickDimension(const Document& doc, const Ray& ray, float pixelScale, float tolerancePx = 8.f);
 
 // Edge if one is under the cursor and not hidden behind a face, otherwise face.
 Pick pickEdgeOrFace(const Document& doc, const Ray& ray, float pixelScale);

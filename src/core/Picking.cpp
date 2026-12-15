@@ -145,20 +145,20 @@ std::optional<Vec3> pickVertex(const Document& doc, const Ray& ray, float pixelS
     };
 
     for (const Edge& e : doc.edges()) {
-        if (!doc.canPick(e)) continue;
+        if (!doc.canSnap(e)) continue;
         consider(e.a);
         consider(e.b);
     }
     for (const Face& f : doc.faces()) {
-        if (!doc.canPick(f)) continue;
+        if (!doc.canSnap(f)) continue;
         for (const Vec3& v : f.verts) consider(v);
     }
     return best;
 }
 
 // True if a face stands between the eye (the ray's origin) and p, so the camera cannot see p. Like SketchUp, the
-// cursor does not snap to hidden points and edges. Faces p lies on do not hide it; faces being moved (skipSelected)
-// do not count.
+// cursor does not snap to hidden points and edges. Faces p lies on (or within 1 mm of) do not hide it; faces being
+// moved (skipSelected) do not count.
 bool hiddenFromEye(const Document& doc, const Vec3& eye, const Vec3& p, bool skipSelected) {
     const Vec3 d = p - eye;
     const float dist = d.length();
@@ -167,11 +167,32 @@ bool hiddenFromEye(const Document& doc, const Vec3& eye, const Vec3& p, bool ski
     sight.o = eye;
     sight.d = d * (1.f / dist);
     for (const Face& f : doc.faces()) {
-        if (!doc.canPick(f) || (skipSelected && f.selected)) continue;
+        if (!doc.canSnap(f) || (skipSelected && f.selected)) continue;
         float t;
-        if (rayFace(f, sight, t) && t < dist * (1.f - 1e-4f) - 1e-4f) return true;
+        // A face within a millimeter of p does not hide it: boards butted together (often a hair apart) must not
+        // hide each other's corners.
+        if (rayFace(f, sight, t) && t < dist * (1.f - 1e-4f) - 1e-3f) return true;
     }
     return false;
+}
+
+static bool segmentFaceIntersection(const Vec3& a, const Vec3& b, const Face& face, Vec3& point) {
+    if (face.verts.size() < 3) return false;
+    const Vec3 normal = face.normal();
+    if (normal.lengthSquared() < 1e-12f) return false;
+    const Vec3 delta = b - a;
+    const float denom = Vec3::dotProduct(normal, delta);
+    if (std::fabs(denom) < 1e-8f) return false;  // parallel or coplanar
+    const float t = Vec3::dotProduct(face.verts[0] - a, normal) / denom;
+    if (t < -1e-5f || t > 1.f + 1e-5f) return false;
+    point = a + delta * std::clamp(t, 0.f, 1.f);
+    for (size_t i = 0; i < face.verts.size(); ++i) {
+        const Vec3& v = face.verts[i];
+        const Vec3 edge = face.verts[(i + 1) % face.verts.size()] - v;
+        if (Vec3::dotProduct(Vec3::crossProduct(edge, point - v), normal) <
+            -1e-4f * edge.length() * normal.length()) return false;
+    }
+    return true;
 }
 
 std::optional<SnapPoint> pickSnapPoint(const Document& doc, const Ray& ray, float pixelScale, float tolerancePx,
@@ -184,7 +205,7 @@ std::optional<SnapPoint> pickSnapPoint(const Document& doc, const Ray& ray, floa
         const float dist = rayPointDistance(ray, p, t);
         if (t <= 0.f || dist > pickTolerance(ray, pixelScale, t, tolerancePx)) return;
         if (hiddenFromEye(doc, ray.o, p, skipSelected)) return;
-        const float weight = (kind == SnapKind::Midpoint) ? 1.5f : 1.f;
+        const float weight = (kind == SnapKind::Midpoint) ? 1.5f : (kind == SnapKind::Intersection ? 0.8f : 1.f);
         const float score = dist / t * weight;
         if (score < bestScore) {
             bestScore = score;
@@ -193,17 +214,37 @@ std::optional<SnapPoint> pickSnapPoint(const Document& doc, const Ray& ray, floa
     };
 
     for (const Edge& e : doc.edges()) {
-        if (!doc.canPick(e) || (skipSelected && e.selected)) continue;
+        if (!doc.canSnap(e) || (skipSelected && e.selected)) continue;
         consider(e.a, SnapKind::Endpoint);
         consider(e.b, SnapKind::Endpoint);
         consider((e.a + e.b) * 0.5f, SnapKind::Midpoint);
         if (e.center.set) consider(e.center.p, SnapKind::Center);
     }
     for (const Face& f : doc.faces()) {
-        if (!doc.canPick(f) || (skipSelected && f.selected)) continue;
+        if (!doc.canSnap(f) || (skipSelected && f.selected)) continue;
         for (const Vec3& v : f.verts) consider(v, SnapKind::Endpoint);
         if (f.center.set) consider(f.center.p, SnapKind::Center);
     }
+    // While editing a group, add crossing points where an edge in the edit context meets a face outside it,
+    // or vice versa. Those points are useful as true 3D intersections when drawing inside a group or Push/Pulling.
+    if (doc.context() >= 0) {
+        const auto inEditContext = [&doc](int group) { return doc.unitOf(group) != -2; };
+        const auto& faces = doc.faces();
+        for (const Edge& edge : doc.edges()) {
+            if (!doc.canSnap(edge) || (skipSelected && edge.selected)) continue;
+            float edgeT = 0.f;
+            const float edgeDist = raySegmentDistance(ray, edge.a, edge.b, edgeT);
+            if (edgeT <= 0.f || edgeDist > pickTolerance(ray, pixelScale, edgeT, tolerancePx)) continue;
+            const bool edgeInContext = inEditContext(edge.group);
+            for (const Face& face : faces) {
+                if (!doc.canSnap(face) || (skipSelected && face.selected) ||
+                    edgeInContext == inEditContext(face.group)) continue;
+                Vec3 p;
+                if (segmentFaceIntersection(edge.a, edge.b, face, p)) consider(p, SnapKind::Intersection);
+            }
+        }
+    }
+
     // Guide points (the two points a guide was made from) are end point snaps too.
     for (const Guide& g : doc.guides()) {
         consider(g.a, SnapKind::Endpoint);
@@ -288,7 +329,7 @@ std::optional<Vec3> pickPointOnEdge(const Document& doc, const Ray& ray, float p
     std::optional<Vec3> best;
     float bestScore = std::numeric_limits<float>::max();
     for (const Edge& e : doc.edges()) {
-        if (!doc.canPick(e)) continue;
+        if (!doc.canSnap(e)) continue;
         // Closest point on the segment to the (infinite) ray line: solve for the segment
         // parameter, then clamp it to the segment.
         const Vec3 v = e.b - e.a;
@@ -330,4 +371,34 @@ Pick pickEdgeOrFace(const Document& doc, const Ray& ray, float pixelScale) {
         p.index = f.index;
     }
     return p;
+}
+
+int pickDimension(const Document& doc, const Ray& ray, float pixelScale, float tolerancePx) {
+    int best = -1;
+    float bestScore = std::numeric_limits<float>::max();
+    for (size_t i = 0; i < doc.dimensions().size(); ++i) {
+        const Dimension& dm = doc.dimensions()[i];
+        const Vec3 a = dm.lineA(), v = dm.lineB() - a;
+        const float C = Vec3::dotProduct(v, v);
+        if (C < 1e-12f) continue;
+        // The closest point of the dimension line to the ray.
+        const Vec3 w0 = ray.o - a;
+        const float A = Vec3::dotProduct(ray.d, ray.d), B = Vec3::dotProduct(ray.d, v);
+        const float D = Vec3::dotProduct(ray.d, w0), E = Vec3::dotProduct(v, w0);
+        const float denom = A * C - B * B;
+        const float s = std::clamp(std::fabs(denom) < 1e-9f ? 0.f : (A * E - B * D) / denom, 0.f, 1.f);
+        float t = 0.f;
+        const float dist = rayPointDistance(ray, a + v * s, t);
+        if (t > 0.f && dist <= pickTolerance(ray, pixelScale, t, tolerancePx) && dist / t < bestScore) {
+            bestScore = dist / t;
+            best = int(i);
+        }
+        // The text, drawn centered on the line's middle, is a bigger target.
+        const float textDist = rayPointDistance(ray, dm.textPoint(), t);
+        if (t > 0.f && textDist <= pickTolerance(ray, pixelScale, t, tolerancePx * 2.5f) && textDist / t < bestScore) {
+            bestScore = textDist / t;
+            best = int(i);
+        }
+    }
+    return best;
 }
