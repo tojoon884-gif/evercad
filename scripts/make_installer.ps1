@@ -9,8 +9,8 @@
      the part library and the license texts.
   3. Runs Inno Setup's compiler on installer\evercad.iss.
 
-  Needs: a configured Qt build folder (see docs\WINDOWS.md), Visual Studio 2022 or its Build Tools, and
-  Inno Setup 6 (https://jrsoftware.org/isinfo.php).
+  Needs: a configured Qt build folder (see docs\WINDOWS.md), built with Visual Studio 2022 (or its Build Tools)
+  or with MinGW (Qt's MinGW kit), and Inno Setup 6 (https://jrsoftware.org/isinfo.php).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\make_installer.ps1
@@ -53,6 +53,15 @@ if (-not $Iscc) {
 }
 if (-not $Iscc -or -not (Test-Path $Iscc)) { Fail "Inno Setup 6 (ISCC.exe) not found; install it or pass -Iscc" }
 
+# MinGW or Visual Studio: a MinGW build brings its own runtime DLLs (windeployqt copies them from the compiler's
+# folder); a Visual Studio build needs the Visual C++ runtime DLLs.
+$cxx = (Select-String -Path $cache -Pattern '^CMAKE_CXX_COMPILER:\w+=(.+)$').Matches[0].Groups[1].Value
+$mingw = $cxx -match '(g\+\+|c\+\+|gcc|clang\+\+)(\.exe)?$' -and $cxx -notmatch 'cl\.exe$'
+if ($mingw) {
+    $env:PATH = (Split-Path -Parent $cxx) + ";" + $env:PATH  # windeployqt finds the MinGW runtime through PATH
+    $crt = $null
+    Write-Host "EverCad $version, Qt $qtPrefix, MinGW $(Split-Path -Parent $cxx)"
+} else {
 # The Visual C++ runtime DLLs, copied next to the program (Microsoft allows this "app-local" deployment).
 $crt = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT",
                      "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory -ErrorAction SilentlyContinue |
@@ -60,12 +69,18 @@ $crt = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\*\VC
 if (-not $crt) { Fail "Visual C++ runtime folder (VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT) not found" }
 
 Write-Host "EverCad $version, Qt $qtPrefix, runtime $($crt.FullName)"
+}
 
 # ---------------------------------------------------------------- build
 Step "Building evercad (Release)"
-& cmake --build $BuildDir --config Release --target evercad part_library -- /m /v:minimal
+if ($mingw) {
+    & cmake --build $BuildDir --target evercad part_library
+    $exe = Join-Path $BuildDir "evercad.exe"
+} else {
+    & cmake --build $BuildDir --config Release --target evercad part_library -- /m /v:minimal
+    $exe = Join-Path $BuildDir "Release\evercad.exe"
+}
 if ($LASTEXITCODE -ne 0) { Fail "build failed" }
-$exe = Join-Path $BuildDir "Release\evercad.exe"
 $library = Join-Path $BuildDir "library"
 if (-not (Test-Path $exe)) { Fail "$exe was not built" }
 if (-not (Test-Path $library)) { Fail "the part library ($library) was not built" }
@@ -77,21 +92,30 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe $stage
 
-& $windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw `
+$runtime = if ($mingw) { "--compiler-runtime" } else { "--no-compiler-runtime" }
+& $windeployqt --release --no-translations $runtime --no-system-d3d-compiler --no-opengl-sw `
     --skip-plugin-types "generic,networkinformation,tls" (Join-Path $stage "evercad.exe") | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "windeployqt failed" }
 
-Get-ChildItem $crt.FullName -Filter *.dll | Copy-Item -Destination $stage
+if ($crt) { Get-ChildItem $crt.FullName -Filter *.dll | Copy-Item -Destination $stage }
 
 Copy-Item $library (Join-Path $stage "library") -Recurse
 Get-ChildItem (Join-Path $stage "library") -Recurse -Filter ".stamp" | Remove-Item -Force
 
 $lic = Join-Path $stage "licenses"
 New-Item -ItemType Directory -Force $lic | Out-Null
-Copy-Item (Join-Path $root "LICENSE") (Join-Path $lic "EverCad-LICENSE.txt")
-Copy-Item (Join-Path $root "THIRD_PARTY.md") $lic
-Copy-Item (Join-Path $root "third_party\imgui\LICENSE.txt") (Join-Path $lic "DearImGui-LICENSE.txt")
-Copy-Item (Join-Path $root "third_party\licenses\OpenSKP-LICENSE.txt") $lic
+# A license file missing from the working folder (e.g. third_party not checked out) is taken from git's HEAD.
+function Copy-License([string]$rel, [string]$dest) {
+    $src = Join-Path $root $rel
+    if (Test-Path $src) { Copy-Item $src $dest; return }
+    $text = & git -C $root show ("HEAD:" + ($rel -replace '\\', '/'))
+    if ($LASTEXITCODE -ne 0) { Fail "license file $rel not found" }
+    $text | Set-Content -Encoding UTF8 $dest
+}
+Copy-License "LICENSE" (Join-Path $lic "EverCad-LICENSE.txt")
+Copy-License "THIRD_PARTY.md" (Join-Path $lic "THIRD_PARTY.md")
+Copy-License "third_party\imgui\LICENSE.txt" (Join-Path $lic "DearImGui-LICENSE.txt")
+Copy-License "third_party\licenses\OpenSKP-LICENSE.txt" (Join-Path $lic "OpenSKP-LICENSE.txt")
 Copy-Item (Join-Path $root "installer\licenses\LGPL-3.0.txt") (Join-Path $lic "Qt-LGPL-3.0.txt")
 Copy-Item (Join-Path $root "installer\licenses\GPL-3.0.txt") (Join-Path $lic "Qt-GPL-3.0.txt")
 @"
