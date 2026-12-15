@@ -440,3 +440,9 @@ io/ treats every path as a UTF-8 std::string: textutil::pathFromUtf8 (= std::fil
 - Fix: a line splitting a surface made of several soft pieces left the uncut piece under the new faces (it stayed after Push/Pull). autoFacesCore now drops pieces of that surface fully covered by a new face.
 - scripts/make_installer.ps1 works with a MinGW build too.
 - Tests: image import/scale/undo/save/replay, testPerpendicularToEdge, testSplitSoftSurface, testMoveAxisLockReference, testLineMeetsEdgeBehindOther, testLineEndsOnIntersection.
+
+## Hide in the context menu, command log setting, closed-group hint; version 1.1 (2026-12-15)
+- Qt context menu: Hide (View::hideSelection) for any selection.
+- Settings::commandLogTools (settings.ini "commandLogTools", default off): Help > Command Log (F12) and Play Command Log are hidden until it is ticked in File > Settings (MainWindow::applyLogMenu). Recording and last_session.log are unchanged.
+- tools/Inference closedGroupHint: Line, TwoPointShapeTool (Rectangle/Circle/Polygon) and Arc show, before the first click over a face of a closed group (unitOf >= 0), that what is drawn there stays separate and that a double-click opens the group. View::sendToolStatus("") now returns to the tool's own hint.
+- Tests: testClosedGroupHint (test_replay), testPushThroughSlopedBoard (test_core: an opening pushed through the log8 rafter with its group open).
