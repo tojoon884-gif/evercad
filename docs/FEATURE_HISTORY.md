@@ -446,3 +446,9 @@ io/ treats every path as a UTF-8 std::string: textutil::pathFromUtf8 (= std::fil
 - Settings::commandLogTools (settings.ini "commandLogTools", default off): Help > Command Log (F12) and Play Command Log are hidden until it is ticked in File > Settings (MainWindow::applyLogMenu). Recording and last_session.log are unchanged.
 - tools/Inference closedGroupHint: Line, TwoPointShapeTool (Rectangle/Circle/Polygon) and Arc show, before the first click over a face of a closed group (unitOf >= 0), that what is drawn there stays separate and that a double-click opens the group. View::sendToolStatus("") now returns to the tool's own hint.
 - Tests: testClosedGroupHint (test_replay), testPushThroughSlopedBoard (test_core: an opening pushed through the log8 rafter with its group open).
+
+## Triple-click grouping fix, Library highlight, shed and kitchen demos; version 1.2 (2026-12-15)
+- Fix: Document::setFaceBoundarySelected also selected lines of other groups lying along a face's outline, so triple-clicking a loose stud against a grouped wall and choosing Make Group pulled the wall into the new group. Outlines now stay within the face's own group. Test: testSolidNextToGroup.
+- Library: the selected part is framed in the highlight color (the list never has the focus, and the Windows 11 style showed it only faintly). LibraryPanel::highlightPart.
+- Played logs: "# library CATEGORY|PART" opens the Library at that part, "# library hide" closes it (MainWindow::showLibraryForDemo).
+- cli/shed_demo.cpp (the framed shed of sketchup_files/model.evc) and cli/kitchen_demo.cpp (a kitchen from the library) write rehearsed, checked demo logs; video/evercad-shed-demo.mp4, video/evercad-kitchen-demo.mp4.
