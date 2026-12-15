@@ -581,12 +581,16 @@ void Document::setGroupSelected(int id, bool selected) {
 
 void Document::setFaceBoundarySelected(const Face& f, bool selected) {
     const size_t n = f.verts.size();
-    for (Edge& e : m_edges)
+    for (Edge& e : m_edges) {
+        // A line of another group (or loose) that lies along this outline is not part of it: a stud standing
+        // against a grouped wall shares lines with it, and taking those would group the wall in with the stud.
+        if (e.group != f.group) continue;
         for (size_t k = 0; k < n; ++k)
             if (sameSegment(f.verts[k], f.verts[(k + 1) % n], e)) {
                 e.selected = selected;
                 break;
             }
+    }
 }
 
 void Document::selectEdge(int index, bool additive) {

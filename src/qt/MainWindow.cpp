@@ -1467,6 +1467,25 @@ void MainWindow::playLog(const std::string& path) {
     m_playTimer->start(300);
 }
 
+void MainWindow::showLibraryForDemo(const std::string& what) {
+    if (what == "hide") {
+        m_libraryWindow->hide();
+        activateWindow();
+        m_gl->setFocus();
+        return;
+    }
+    const size_t bar = what.find('|');
+    const QString category = QString::fromStdString(what.substr(0, bar));
+    const QString part = bar == std::string::npos ? QString() : QString::fromStdString(what.substr(bar + 1));
+    showLibrary(category);
+    // Over the right part of the 3D view, under the menu bar.
+    const QPoint topRight = m_gl->mapToGlobal(QPoint(m_gl->width(), 0));
+    m_libraryWindow->resize(720, 640);
+    m_libraryWindow->move(topRight.x() - m_libraryWindow->frameGeometry().width() - 8, topRight.y() + 8);
+    // After the list has laid its pictures out, or it cannot scroll to the part.
+    if (!part.isEmpty()) QTimer::singleShot(150, this, [this, part] { m_library->highlightPart(part); });
+}
+
 void MainWindow::stopPlaying(const std::string& why) {
     if (m_playTimer) m_playTimer->stop();
     m_gl->setPlayback(false);
@@ -1490,6 +1509,7 @@ void MainWindow::playStep() {
             if (what == "pace") m_pace = std::max(0, std::atoi(rest.c_str()));
             else if (what == "movepace") m_movePace = std::max(0, std::atoi(rest.c_str()));
             else if (what == "caption") m_gl->setCaption(QString::fromStdString(rest));
+            else if (what == "library") showLibraryForDemo(rest);
             else if (what == "wait") {
                 m_playTimer->start(std::max(0, std::atoi(rest.c_str())));
                 return;

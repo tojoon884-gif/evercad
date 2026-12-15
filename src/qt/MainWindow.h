@@ -130,6 +130,9 @@ private:
     unsigned m_logRevision = ~0u;
 
     void playStep();
+    // A played log's "# library CATEGORY|PART" (open the Library at that category, the part selected, at the right
+    // edge of the 3D view) or "# library hide".
+    void showLibraryForDemo(const std::string& what);
     void stopPlaying(const std::string& why);
     class QTimer* m_playTimer = nullptr;
     std::vector<std::string> m_playLines;

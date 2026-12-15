@@ -66,6 +66,9 @@ LibraryPanel::LibraryPanel(std::function<QImage(const Document&)> thumbnail, QWi
     m_list->setWordWrap(true);
     m_list->setUniformItemSizes(true);
     m_list->setFocusPolicy(Qt::NoFocus);  // keys stay with the 3D view
+    // The list never has the focus, and the Windows 11 style marks a chosen part only faintly: give it a clear frame.
+    m_list->setStyleSheet("QListWidget::item:selected { border: 2px solid palette(highlight); border-radius: 6px; "
+                          "background: rgba(0, 120, 215, 40); color: palette(text); }");
     auto* hint = new QLabel("Click a part, then click in the model where its back-left corner goes. "
                             "Left/Right arrow turn it, Esc cancels.");
     hint->setWordWrap(true);
@@ -121,6 +124,17 @@ void LibraryPanel::setCategory(const QString& name) {
     const auto found = m_category->findItems(name, Qt::MatchExactly);
     if (!found.isEmpty()) m_category->setCurrentItem(found.front());
     if (!m_filter->text().isEmpty()) m_filter->clear();  // also re-shows the category
+}
+
+void LibraryPanel::highlightPart(const QString& name) {
+    for (int i = 0; i < m_list->count(); ++i)
+        if (m_list->item(i)->text() == name) {
+            m_list->setCurrentRow(i);
+            m_list->item(i)->setSelected(true);
+            m_list->scrollToItem(m_list->item(i), QAbstractItemView::PositionAtCenter);
+            return;
+        }
+    m_list->clearSelection();
 }
 
 void LibraryPanel::focusSearch() {

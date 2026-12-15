@@ -201,7 +201,12 @@ Help > Play Command Log... (or `evercad --play LOG`, which opens the window maxi
 a watchable pace, with a drawn pointer; Esc stops it. Besides the commands it reads `# pace MS`, `# movepace MS`,
 `# wait MS` and `# caption TEXT` lines, and `pmove/pdown/pup/pdbl/ptpl X Y Z MODS` give the pointer as a model point
 (meters) instead of a pixel. `evercad_house_demo OUT.log [VIEW_W VIEW_H]` writes such a log: a two-story house with
-its duct plan, rehearsed and checked before it is written (`video/house_demo.log` is the one in the demo video). `evercad_farmhouse_demo OUT.log [VIEW_W VIEW_H]` does the same for a story-and-a-half farmhouse: wall outlines drawn on the ground and pulled up 8 ft, door and window holes pushed through, the stairs from Stair Design, the second floor with knee walls, and a 10/12 gable roof, front gable and dormer drawn as profiles, pulled, stood up with Rotate and moved into place (`video/farmhouse_demo.log`, `video/evercad-farmhouse-demo.mp4`). Both share `cli/DemoScript.h`.
+its duct plan, rehearsed and checked before it is written (`video/house_demo.log` is the one in the demo video). `evercad_farmhouse_demo OUT.log [VIEW_W VIEW_H]` does the same for a story-and-a-half farmhouse: wall outlines drawn on the ground and pulled up 8 ft, door and window holes pushed through, the stairs from Stair Design, the second floor with knee walls, and a 10/12 gable roof, front gable and dormer drawn as profiles, pulled, stood up with Rotate and moved into place (`video/farmhouse_demo.log`, `video/evercad-farmhouse-demo.mp4`). `evercad_shed_demo` frames the 12 ft shed
+of `sketchup_files/model.evc` (skids, joists, floor, studs and plates made with Rectangle and Push/Pull, grouped, copied
+with Move + Shift and "Nx", a door opening cut by editing inside the wall's group, rafters stood up with Rotate) and
+`evercad_kitchen_demo` puts a kitchen together from the library (`video/evercad-shed-demo.mp4`,
+`video/evercad-kitchen-demo.mp4`); both take `[VIEW_W VIEW_H [LIBRARY_DIR]]`. A played log's `# library CATEGORY|PART`
+line opens the Library at that part and `# library hide` closes it. All of them share `cli/DemoScript.h`.
 
 
 ## License

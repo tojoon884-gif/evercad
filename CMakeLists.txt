@@ -59,6 +59,10 @@ add_executable(evercad_house_demo cli/house_demo.cpp)
 target_link_libraries(evercad_house_demo PRIVATE evercad_app)
 add_executable(evercad_farmhouse_demo cli/farmhouse_demo.cpp)
 target_link_libraries(evercad_farmhouse_demo PRIVATE evercad_app)
+add_executable(evercad_kitchen_demo cli/kitchen_demo.cpp)
+target_link_libraries(evercad_kitchen_demo PRIVATE evercad_app)
+add_executable(evercad_shed_demo cli/shed_demo.cpp)
+target_link_libraries(evercad_shed_demo PRIVATE evercad_app)
 
 # Windows: program icon (resources/evercad.ico, drawn by scripts/make_icon.py) and version details for both programs.
 set(EVERCAD_WIN_RC "")

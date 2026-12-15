@@ -30,6 +30,7 @@ public:
     void refresh();                                   // re-read the folders
     std::vector<std::string> categories() const;
     void setCategory(const QString& name);            // show that category (clears the search)
+    void highlightPart(const QString& name);          // select the shown part of that name (a played demo)
     void focusSearch();
 
 signals:

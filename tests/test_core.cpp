@@ -2868,6 +2868,46 @@ static void testSolidAtTouchingSolids() {
     CHECK(open.solidAt(0).empty());
 }
 
+// A loose stud against a grouped wall, sharing a line with it: triple-click (select connected, then just the solid)
+// takes the stud alone, without the wall's lines, so Make Group does not swallow the wall.
+static void testSolidNextToGroup() {
+    Document d;
+    auto box = [&](const Vec3& lo, const Vec3& hi) {
+        const Vec3 p[8] = {{lo.x(), lo.y(), lo.z()}, {hi.x(), lo.y(), lo.z()}, {hi.x(), hi.y(), lo.z()}, {lo.x(), hi.y(), lo.z()},
+                           {lo.x(), lo.y(), hi.z()}, {hi.x(), lo.y(), hi.z()}, {hi.x(), hi.y(), hi.z()}, {lo.x(), hi.y(), hi.z()}};
+        const int q[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 4, 7, 3}, {1, 2, 6, 5}};
+        for (const auto& f : q) {
+            Face face;
+            for (int i : f) face.verts.push_back(p[i]);
+            d.addFace(face);
+        }
+    };
+    box(Vec3(0, 0, 0), Vec3(4, 0.1f, 2));  // the wall
+    for (int i = 0; i < 6; ++i) d.selectFace(i, true);
+    CHECK(d.groupSelected());
+    d.clearSelection();
+    CHECK(d.existingGroups().size() == 1);
+    const int wall = d.existingGroups()[0];
+    box(Vec3(0, 0.1f, 0), Vec3(0.1f, 0.3f, 2));  // the stud behind it, flush with its left end: they share lines
+    int face = -1;
+    for (size_t i = 0; i < d.faces().size(); ++i)
+        if (d.faces()[i].group < 0 && d.faces()[i].normal().x() < -0.5f) face = int(i);  // the stud's left side
+    CHECK(face >= 0);
+    d.selectFace(face, false);
+    d.selectConnected();
+    d.selectSolidOnly(face);
+    CHECK(d.selectedFaceCount() == 6 && d.selectedEdgeCount() == 12);
+    CHECK(d.selectedGroups().empty());
+    CHECK(d.groupSelected());
+    CHECK(d.groupParent(wall) < 0);
+    Vec3 lo, hi;
+    CHECK(d.groupBounds(wall, lo, hi) && near(hi.x(), 4.f) && near(hi.y(), 0.1f));
+    int stud = -1;
+    for (int g : d.existingGroups())
+        if (g != wall) stud = g;
+    CHECK(stud >= 0 && d.groupBounds(stud, lo, hi) && near(lo.y(), 0.1f) && near(hi.x(), 0.1f));
+}
+
 static void testDimensions() {
     Document d;
     CHECK(d.addDimension(Vec3(1, 1, 0), Vec3(1, 1, 0), Vec3(0, 1, 0)) == -1);  // measures nothing
@@ -3152,6 +3192,7 @@ static void testStairDesign() {
 
 int main() {
     testPushThroughSlopedBoard();
+    testSolidNextToGroup();
     testSelectConnectedFromEdge();
     testSolidAtTouchingSolids();
     testStairs();
